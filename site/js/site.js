@@ -1,5 +1,5 @@
 import { bind, play, setEnabled, setVolume } from "../vendor/cuelume/index.js";
-import { applyI18n, currentLang } from "./i18n.js";
+import { applyI18n, currentLang } from "./i18n.js?v=20261125";
 
 const THEME_KEY = "skye-theme";
 const LANG_KEY = "skye-lang";
