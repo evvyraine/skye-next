@@ -1,0 +1,72 @@
+title: Skye
+href: index.md
+navigation:
+  logo:
+    url: ru/index.html
+    urlTitle: Skye
+    light:
+      icon: _assets/images/logo-horizontal-black.svg
+    dark:
+      icon: _assets/images/logo-horizontal-white.svg
+  header:
+    leftItems:
+      - type: link
+        text: Сайт
+        url: https://skye-bot.com
+      - type: link
+        text: Веб-чат
+        url: https://chat.skye-bot.com
+    rightItems:
+      - type: link
+        text: Открыть в Telegram
+        url: https://t.me/skye_ai_bot
+      - type: controls
+  footer:
+    copyright: Skye
+    withDivider: true
+    menuItems:
+      - text: GitHub
+        url: https://github.com/overwaven/skye-next
+      - text: Конфиденциальность
+        url: ru/privacy.html
+        target: _self
+      - text: Условия
+        url: ru/terms.html
+        target: _self
+items:
+  - name: "Начало"
+    expanded: true
+    items:
+      - name: "Знакомство"
+        href: index.md
+      - name: "Написать ей"
+        href: chat.md
+      - name: "Что она умеет"
+        href: features.md
+      - name: "На практике"
+        href: examples.md
+      - name: "Ваши инструменты"
+        href: tools.md
+      - name: "Проекты"
+        href: projects.md
+      - name: "Sparks и доступ"
+        href: plans.md
+      - name: "Команды"
+        href: commands.md
+  - name: "Расширенное"
+    expanded: true
+    items:
+      - name: "Свой сервер"
+        href: self-host.md
+      - name: "Как устроена Skye"
+        href: under-the-hood.md
+  - name: "Право"
+    expanded: true
+    items:
+      - name: "Конфиденциальность"
+        href: privacy.md
+      - name: "Условия"
+        href: terms.md
+  - href: quickstart.md
+    hidden: true
+    noIndex: true

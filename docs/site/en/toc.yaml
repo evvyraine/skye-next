@@ -1,0 +1,72 @@
+title: Skye
+href: index.md
+navigation:
+  logo:
+    url: en/index.html
+    urlTitle: Skye
+    light:
+      icon: _assets/images/logo-horizontal-black.svg
+    dark:
+      icon: _assets/images/logo-horizontal-white.svg
+  header:
+    leftItems:
+      - type: link
+        text: Website
+        url: https://skye-bot.com
+      - type: link
+        text: Web chat
+        url: https://chat.skye-bot.com
+    rightItems:
+      - type: link
+        text: Open in Telegram
+        url: https://t.me/skye_ai_bot
+      - type: controls
+  footer:
+    copyright: Skye
+    withDivider: true
+    menuItems:
+      - text: GitHub
+        url: https://github.com/overwaven/skye-next
+      - text: Privacy
+        url: en/privacy.html
+        target: _self
+      - text: Terms
+        url: en/terms.html
+        target: _self
+items:
+  - name: "Start"
+    expanded: true
+    items:
+      - name: "Meet Skye"
+        href: index.md
+      - name: "Write to her"
+        href: chat.md
+      - name: "What she can do"
+        href: features.md
+      - name: "In practice"
+        href: examples.md
+      - name: "Your tools"
+        href: tools.md
+      - name: "Projects"
+        href: projects.md
+      - name: "Sparks and access"
+        href: plans.md
+      - name: "Commands"
+        href: commands.md
+  - name: "Advanced"
+    expanded: true
+    items:
+      - name: "Run it yourself"
+        href: self-host.md
+      - name: "How Skye works"
+        href: under-the-hood.md
+  - name: "Legal"
+    expanded: true
+    items:
+      - name: "Privacy"
+        href: privacy.md
+      - name: "Terms"
+        href: terms.md
+  - href: quickstart.md
+    hidden: true
+    noIndex: true

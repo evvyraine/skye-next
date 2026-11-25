@@ -1,0 +1,28 @@
+langs:
+  - en
+  - ru
+allowHtml: true
+allowCustomResources: true
+staticContent: true
+supportGithubAnchors: true
+search:
+  provider: local
+  tolerance: 2
+resources:
+  style:
+    - _assets/skye.css
+interface:
+  favicon-src: _assets/images/sign-main.svg
+  feedback: false
+docs-viewer:
+  lang: en
+  langs:
+    - en
+    - ru
+  logo-options:
+    title: Skye
+    url: https://skye-bot.com
+    src: _assets/images/logo-horizontal-black.svg
+    src-dark: _assets/images/logo-horizontal-white.svg
+    src-mobile: _assets/images/sign-black.svg
+    src-mobile-dark: _assets/images/sign-white.svg

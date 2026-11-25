@@ -155,4 +155,7 @@ export function applyI18n(root = document) {
     const key = el.getAttribute("data-i18n-placeholder");
     if (dict[key]) el.setAttribute("placeholder", dict[key]);
   });
+  root.querySelectorAll("[data-doc-page]").forEach((el) => {
+    el.href = `https://overwaven.github.io/skye-next/${lang}/${el.dataset.docPage}.html`;
+  });
 }

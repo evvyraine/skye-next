@@ -1,0 +1,18 @@
+{
+  "name": "skye-docs",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24",
+    "npm": ">=11.5.1"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "yfm build -i site -o build --watch",
+    "preview": "http-server build -p 5005 -c-1"
+  },
+  "devDependencies": {
+    "@diplodoc/cli": "5.71.2",
+    "http-server": "14.1.1"
+  }
+}
