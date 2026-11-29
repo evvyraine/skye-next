@@ -225,7 +225,6 @@ class TelegramApp:
         self.automation_panel = (
             AutomationPanel(automations, self.rich) if automations is not None else None
         )
-        self._automation_tasks: set[asyncio.Task[None]] = set()
         self._retryable: dict[tuple[int, int], RetryTurn] = {}
         self.router = Router(name="skye")
         self._register()
@@ -1655,11 +1654,6 @@ class TelegramApp:
             **album_kwargs,
         )
 
-    def enqueue_automation(self, item: Automation, body: str = "") -> None:
-        task = asyncio.create_task(self.fire_automation(item, body))
-        self._automation_tasks.add(task)
-        task.add_done_callback(self._automation_tasks.discard)
-
     async def fire_automation(self, item: Automation, body: str = "") -> None:
         context = automation_context(item)
         if not await self.access.allowed(context):
@@ -1696,6 +1690,7 @@ class TelegramApp:
                 conversation_id=conversation_id,
                 extra_instructions=extra_instructions,
                 draft=False,
+                allow_automation_management=item.kind != "webhook",
             )
         except TelegramAPIError:
             log.warning(
@@ -1715,6 +1710,7 @@ class TelegramApp:
         extra_instructions: str = "",
         draft: bool | None = None,
         received_album: Sequence[MediaGroupItem] = (),
+        allow_automation_management: bool = True,
     ) -> None:
         current = await self.database.get_settings(context.scope)
         payer_id = await self.sparks.payer(context)
@@ -1724,7 +1720,7 @@ class TelegramApp:
             await self._notify(message, context, self._topup_copy())
             return
         try:
-            manage_automations = await self._can_edit(context)
+            manage_automations = allow_automation_management and await self._can_edit(context)
         except TelegramAPIError:
             manage_automations = False
         placeholder: Message | None = None

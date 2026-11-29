@@ -253,7 +253,9 @@ async def run() -> None:
     )
     billing = BillingService(database, sparks, config.telegram_bot_token)
     skills = SkillService(database, config.skye_max_attachment_bytes)
-    automations = AutomationService(database, config.skye_web_origin, threads)
+    automations = AutomationService(
+        database, config.skye_web_origin if config.skye_web_enabled else None, threads
+    )
     exa = ExaService(config.skye_exa_api_key) if config.skye_exa_api_key else None
     sandbox = (
         SandboxService(
@@ -336,6 +338,7 @@ async def run() -> None:
                     runtime=runtime,
                     files=files,
                     events=events,
+                    automation_fire=telegram.fire_automation,
                 ),
                 access_log=None,
             )

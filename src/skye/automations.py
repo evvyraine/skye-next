@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import structlog
 from agents import FunctionTool, function_tool
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .db import Database
@@ -26,6 +27,7 @@ MAX_AUTOMATIONS = 20
 MAX_NAME = 64
 MAX_PROMPT = 4_000
 WEBHOOK_BODY_LIMIT = 16_000
+WEBHOOK_PATH = "/api/v1/automations/{automation_id}/hook"
 SCHEDULER_INTERVAL_SECONDS = 30.0
 CRON_FIELDS = 5
 _MONTHS = {
@@ -149,7 +151,7 @@ def automation_turn_text(item: Automation, body: str = "") -> str:
 
 
 def webhook_url(origin: str, automation_id: str) -> str:
-    return f"{origin.rstrip('/')}/automations/{automation_id}/hook"
+    return origin.rstrip("/") + WEBHOOK_PATH.format(automation_id=automation_id)
 
 
 def _cron_field(
@@ -438,7 +440,7 @@ class AutomationService:
 
         @function_tool
         async def create_webhook_automation(name: str, task: str) -> str:
-            """Create a webhook automation and return the URL and Authorization header.
+            """Create a webhook automation for this chat.
 
             Args:
                 name: Short label shown in settings.
@@ -446,14 +448,12 @@ class AutomationService:
             """
             try:
                 item = await self.create_webhook(context, name=name, task=task)
-                url, authorization = self.credentials(item)
             except AutomationError as error:
                 return str(error)
             return (
                 f"Created webhook automation {item.id} “{item.name}”.\n"
-                f"URL: {url}\n"
-                f"Authorization: {authorization}\n"
-                "Tell the user these values. They can also open Settings → Automations."
+                "To get its URL and Authorization header, open /settings → Automations, "
+                "select it, then tap Show hook."
             )
 
         @function_tool
@@ -495,17 +495,18 @@ class AutomationService:
 
         @function_tool
         async def show_webhook_automation(automation_id: str) -> str:
-            """Show the webhook URL and Authorization header for one automation.
+            """Point to the webhook credentials for an automation.
 
             Args:
                 automation_id: The webhook automation id.
             """
             try:
                 item = await self.require(context, automation_id)
-                url, authorization = self.credentials(item)
             except AutomationError as error:
                 return str(error)
-            return f"URL: {url}\nAuthorization: {authorization}"
+            if item.kind != "webhook":
+                return "That automation is not a webhook."
+            return "Open /settings → Automations, select the automation, then tap Show hook."
 
         @function_tool
         async def delete_automation(automation_id: str) -> str:
@@ -696,9 +697,16 @@ class AutomationPanel:
                 url, authorization = self.automations.credentials(item)
             except AutomationError as error:
                 return str(error)
+            content = self.rich.automation_hook(url, authorization)
+            if context.chat_type != "private":
+                try:
+                    await self.rich.send_chat(context.user_id, 0, content)
+                except TelegramAPIError:
+                    return "Couldn't send a private message. Start Skye in a DM and try again."
+                return "Webhook details sent in a private message."
             await self.rich.edit(
                 message,
-                self.rich.automation_hook(url, authorization),
+                content,
                 reply_markup=automation_keyboard(item, editable=True),
             )
             return None

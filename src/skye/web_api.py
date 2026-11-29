@@ -17,6 +17,8 @@ from aiohttp import web
 from pydantic import ValidationError
 
 from .access import AccessService
+from .automation_webhook import ROUTE_NAME, AutomationWebhook, WebhookFire
+from .automations import WEBHOOK_PATH
 from .config import Settings
 from .connectors import ConnectorError, ConnectorService
 from .db import Database
@@ -101,6 +103,7 @@ def create_app(
     files: MediaLibrary | None = None,
     events: WebEventStore | None = None,
     connectors: ConnectorService | None = None,
+    automation_fire: WebhookFire | None = None,
 ) -> web.Application:
     origin = config.skye_web_origin or ""
     parsed = urlsplit(origin)
@@ -153,6 +156,7 @@ def create_app(
     @web.middleware
     async def security(request: web.Request, handler: Handler) -> web.StreamResponse:
         request_id = uuid4().hex
+        webhook = request.match_info.route.name == ROUTE_NAME
         try:
             # Ingress must preserve the configured Host. Never trust arbitrary
             # forwarded identity, owner or proxy headers supplied by a browser.
@@ -160,7 +164,7 @@ def create_app(
                 request.headers.get("X-Skye-Internal-Token", ""),
                 config.skye_web_internal_token or "",
             )
-            if request.headers.get("Host") != parsed.netloc and not internal:
+            if request.headers.get("Host") != parsed.netloc and (webhook or not internal):
                 raise web.HTTPForbidden()
             # Top-level OIDC callback navigations are intentionally cross-site.
             if (
@@ -174,7 +178,7 @@ def create_app(
                 # proxies need a separate per-client limiter at their public edge.
                 if not limiter.allow(request.remote or "unknown"):
                     raise web.HTTPTooManyRequests()
-            else:
+            elif not webhook:
                 current = await auth.session(request.cookies.get(SESSION_COOKIE, ""))
                 if current is None:
                     raise web.HTTPUnauthorized()
@@ -222,6 +226,8 @@ def create_app(
                     retriable=error.status == 429,
                 )
                 response = web.json_response(payload.model_dump(), status=error.status)
+                if "Retry-After" in error.headers:
+                    response.headers["Retry-After"] = error.headers["Retry-After"]
         except (ConnectorError, SkillError) as error:
             payload = APIError(
                 code="validation",
@@ -799,6 +805,10 @@ def create_app(
         # payer/thread admission cannot race between transport adapters.
         app[TURN_SERVICE] = turns
     app.router.add_get("/api/v1/auth/start", start)
+    if automation_fire is not None:
+        webhook = AutomationWebhook(database, access, automation_fire)
+        app.router.add_post(WEBHOOK_PATH, webhook.receive, name=ROUTE_NAME)
+        app.on_cleanup.append(webhook.close)
     app.router.add_get(config.skye_oidc_callback_path, callback)
     app.router.add_get("/api/v1/session", account)
     app.router.add_post("/api/v1/auth/logout", logout)

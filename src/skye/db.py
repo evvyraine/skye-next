@@ -2451,7 +2451,7 @@ class Database:
         await self._write(
             """UPDATE automations
                SET name = ?, prompt = ?, cron = ?, timezone = ?, enabled = ?,
-                   last_fired_at = ?, next_run_at = ?, once = ?
+                   next_run_at = ?, once = ?
                WHERE id = ? AND scope_kind = ? AND scope_id = ? AND thread_id = ?""",
             (
                 automation.name,
@@ -2459,7 +2459,6 @@ class Database:
                 automation.cron,
                 automation.timezone,
                 int(automation.enabled),
-                automation.last_fired_at,
                 automation.next_run_at,
                 int(automation.once),
                 automation.id,
@@ -2519,6 +2518,15 @@ class Database:
                WHERE id = ? AND kind = 'schedule' AND enabled = 1 AND once = 1
                  AND next_run_at = ?""",
             (last_fired_at, automation_id, expected_next_run_at),
+        )
+        return cursor.rowcount > 0
+
+    async def claim_webhook_automation(self, automation_id: str, now: int, cooldown: int) -> bool:
+        cursor = await self._write(
+            """UPDATE automations SET last_fired_at = ?
+               WHERE id = ? AND kind = 'webhook' AND enabled = 1
+                 AND (last_fired_at IS NULL OR last_fired_at <= ?)""",
+            (now, automation_id, now - cooldown),
         )
         return cursor.rowcount > 0
 
