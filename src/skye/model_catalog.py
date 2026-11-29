@@ -17,12 +17,13 @@ TEXT_MODELS = [
         ("openai/gpt-6.1-terra", "GPT-6.1 Terra", "Medium"),
         ("deepseek/deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash 1017", "Lightweight"),
         ("anthropic/claude-haiku-5.5", "Claude Haiku 5.5", "Lightweight"),
-        ("openai/gpt-6.1-sol", "GPT-6.1 Sol", "Premium"),
+        ("openai/gpt-6.2-sol", "GPT-6.2 Sol", "Premium"),
         ("anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5", "Premium"),
         ("openai/gpt-6-luna", "GPT-6 Luna", "Lightweight"),
         ("anthropic/claude-opus-5.5", "Claude Opus 5.5", "Premium"),
         ("x-ai/grok-4.7", "Grok 4.7", "Premium"),
         ("meta/muse-ember", "Muse Ember", "Lightweight"),
+        ("google/gemini-4-hydrogen", "Gemini 4 Hydrogen", "Medium"),
     ]
 ]
 IMAGE_MODELS = [
@@ -36,10 +37,11 @@ TEXT_USD: dict[str, tuple[float, float, float]] = {
     "openai/gpt-6.1-terra": (1, 5, 0.05),
     "deepseek/deepseek-v4.1-flash-1017": (0.15, 0.6, 0.003),
     "anthropic/claude-haiku-5.5": (0.1, 0.5, 0.01),
-    "openai/gpt-6.1-sol": (2, 10, 0.1),
+    "openai/gpt-6.2-sol": (2, 10, 0.1),
     "anthropic/claude-sonnet-5.5": (2, 10, 0.1),
     "openai/gpt-6-luna": (0.1, 0.5, 0.01),
     "anthropic/claude-opus-5.5": (4, 20, 0.2),
     "x-ai/grok-4.7": (2, 6, 0.5),
     "meta/muse-ember": (0.1, 0.5, 0.004),
+    "google/gemini-4-hydrogen": (1.5, 7.5, 0.075),
 }

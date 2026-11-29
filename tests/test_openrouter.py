@@ -48,7 +48,7 @@ async def test_per_user_models_keep_chat_context(tmp_path: Path) -> None:
         runtime = AgentRuntime(settings, conversations, MemoryService(db), "Skye")
         run_stream = AsyncMock(return_value=RunOutput("ok", ()))
         runtime._run_stream = run_stream
-        await db.set_model_preference(1, "text", "openai/gpt-6.1-sol")
+        await db.set_model_preference(1, "text", "openai/gpt-6.2-sol")
         await db.set_model_preference(1, "image", "openai/gpt-image-2.6-sunburst")
         await db.set_model_preference(2, "text", "anthropic/claude-haiku-5.5")
         # Obsolete shared model settings must not override personal choices.
@@ -59,7 +59,7 @@ async def test_per_user_models_keep_chat_context(tmp_path: Path) -> None:
                 RequestContext(-100, "supergroup", user), shared, "hello", AsyncMock()
             )
         assert [call.args[0].model for call in run_stream.call_args_list] == [
-            "openai/gpt-6.1-sol",
+            "openai/gpt-6.2-sol",
             "anthropic/claude-haiku-5.5",
             settings.skye_default_model,
         ]
@@ -248,7 +248,7 @@ async def test_picker_is_bound_to_the_user_not_group_administrators() -> None:
             "from": {"id": 42, "is_bot": True, "first_name": "Skye"},
         }
     )
-    token = hashlib.sha256(b"openai/gpt-6.1-sol").hexdigest()[:12]
+    token = hashlib.sha256(b"openai/gpt-6.2-sol").hexdigest()[:12]
     callback = AsyncMock()
     callback.message = message
     callback.from_user = User(id=2, is_bot=False, first_name="Second member")
@@ -261,7 +261,7 @@ async def test_picker_is_bound_to_the_user_not_group_administrators() -> None:
     callback.answer.reset_mock()
     callback.data = f"pick:2:text:{token}"
     await app.models_callback(callback)
-    app.database.set_model_preference.assert_awaited_once_with(2, "text", "openai/gpt-6.1-sol")
+    app.database.set_model_preference.assert_awaited_once_with(2, "text", "openai/gpt-6.2-sol")
 
 
 @pytest.mark.parametrize(
