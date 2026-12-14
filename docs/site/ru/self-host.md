@@ -18,7 +18,7 @@ Skye хранит базу и файлы на вашей машине. Запр�
 
 ## Настройка
 
-Клонируйте [skye-next](https://github.com/overwaven/skye-next) и скопируйте `.env.example` в `.env`.
+Клонируйте [skye-next](https://github.com/evvyraine/skye-next) и скопируйте `.env.example` в `.env`.
 
 ```dotenv
 TELEGRAM_BOT_TOKEN=your-bot-token
@@ -62,7 +62,7 @@ docker logs -f skye-local
 
 | Переменная | По умолчанию |
 | --- | --- |
-| `SKYE_DEFAULT_MODEL` | `deepseek/deepseek-v4.1-flash-1017` |
+| `SKYE_DEFAULT_MODEL` | `deepseek/deepseek-v4.1-flash-1214` |
 | `SKYE_IMAGE_MODEL` | `google/gemini-nano-banana-2.1` |
 | `SKYE_TRANSCRIPTION_MODEL` | `mistralai/voxtral-small-transcribe-3-0` |
 | `SKYE_SPEECH_MODEL` | `mistralai/voxtral-mini-tts-3-0` |
@@ -105,7 +105,7 @@ uv run python scripts/migrate_threads.py \
 
 Через Caddy направляйте `/api/v1/*` в Python, остальные пути веб-чата — в Next.js. Не публикуйте порты бэкендов, удаляйте присланные клиентом заголовки внутреннего токена и не логируйте параметры callback-запросов. Перед входом в веб-чат сначала напишите боту.
 
-Поставляемая Docker-конфигурация описана в [руководстве репозитория](https://github.com/overwaven/skye-next/blob/master/docs/production-docker.md).
+Поставляемая Docker-конфигурация описана в [руководстве репозитория](https://github.com/evvyraine/skye-next/blob/master/docs/production-docker.md).
 
 ## Поиск, подключения и расписания
 

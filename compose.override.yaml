@@ -12,6 +12,9 @@ services:
       timeout: 10s
       start_period: 60s
       retries: 3
+  sandbox-runner:
+    mem_limit: 256m
+    cpus: 0.5
   web:
     mem_limit: 1g
     cpus: 1.0

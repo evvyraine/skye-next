@@ -3,7 +3,7 @@
 # Meet `Skye`
 
 - [Website](https://skye-bot.com)
-- [Docs](https://docs.skye-bot.com)
+- [Docs](https://evvyraine.github.io/skye-next/)
 
 ## Features
 
@@ -66,7 +66,7 @@ There is no subscription. `/account` shows your free daily and monthly allowance
 Skye is self-hostable: one bot, one SQLite database, one process. No queue, no external services, no per-user keys.
 
 ```bash
-git clone https://github.com/overwaven/skye-next
+git clone https://github.com/evvyraine/skye-next
 cd skye-next
 cp .env.example .env   # fill in the required values below
 docker compose up -d --build

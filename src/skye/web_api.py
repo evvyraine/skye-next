@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import ipaddress
 import json
 import time
 from collections import OrderedDict
@@ -84,6 +85,20 @@ class LoginLimiter:
         while len(self._buckets) > 2000:
             self._buckets.popitem(last=False)
         return count < self.limit
+
+
+def _client_address(request: web.Request) -> str:
+    peer = request.remote or "unknown"
+    forwarded = request.headers.get("X-Real-IP", "").strip()
+    if forwarded:
+        try:
+            address = ipaddress.ip_address(forwarded)
+            peer_ip = ipaddress.ip_address(peer)
+        except ValueError:
+            return peer
+        if peer_ip.is_loopback or peer_ip.is_private:
+            return str(address)
+    return peer
 
 
 async def _sse(response: web.StreamResponse, event: str, cursor: str, data: dict[str, Any]) -> None:
@@ -174,9 +189,10 @@ def create_app(
                 raise web.HTTPForbidden()
             public = request.path in {"/api/v1/auth/start", config.skye_oidc_callback_path}
             if public:
-                # Use socket address, never untrusted X-Forwarded-For. Reverse
-                # proxies need a separate per-client limiter at their public edge.
-                if not limiter.allow(request.remote or "unknown"):
+                # Caddy overwrites X-Real-IP and is only reachable on the
+                # private Compose network; peers on loopback/private networks
+                # can supply it. X-Forwarded-For is never trusted.
+                if not limiter.allow(_client_address(request)):
                     raise web.HTTPTooManyRequests()
             elif not webhook:
                 current = await auth.session(request.cookies.get(SESSION_COOKIE, ""))

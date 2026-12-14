@@ -24,3 +24,5 @@ data/
 dozzle/users.yml
 dozzle/users.yaml
 dozzle/*.json
+dozzle/install-id
+dozzle/session_secret

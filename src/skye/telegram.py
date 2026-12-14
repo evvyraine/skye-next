@@ -2997,9 +2997,9 @@ def _update_fallback(value: object) -> None:
 
 
 WEBSITE_URL = "https://skye-bot.com"
-DOCS_URL = "https://overwaven.github.io/skye-next/en/index.html"
-PRIVACY_URL = "https://overwaven.github.io/skye-next/en/privacy.html"
-TERMS_URL = "https://overwaven.github.io/skye-next/en/terms.html"
+DOCS_URL = "https://evvyraine.github.io/skye-next/en/index.html"
+PRIVACY_URL = "https://evvyraine.github.io/skye-next/en/privacy.html"
+TERMS_URL = "https://evvyraine.github.io/skye-next/en/terms.html"
 
 COMMANDS = [
     BotCommand(command="models", description="Choose your text and image models"),

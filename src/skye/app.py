@@ -269,6 +269,9 @@ async def run() -> None:
             scope_bytes=config.skye_sandbox_scope_bytes,
             total_bytes=config.skye_sandbox_total_bytes,
             max_concurrent=config.skye_sandbox_max_concurrent,
+            network=config.skye_sandbox_network,
+            runner_url=config.skye_sandbox_runner_url,
+            runner_token=config.skye_sandbox_runner_token,
         )
         if config.skye_sandbox_enabled
         else None

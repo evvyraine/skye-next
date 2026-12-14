@@ -10,7 +10,7 @@ from .model_catalog import IMAGE_MODELS, TEXT_MODELS, PickerModel
 ModelId = str
 Reasoning = Literal["none", "low", "medium", "high", "xhigh", "max"]
 
-HOSTED_MODEL: ModelId = "deepseek/deepseek-v4.1-flash-1017"
+HOSTED_MODEL: ModelId = "deepseek/deepseek-v4.1-flash-1214"
 MODELS: dict[ModelId, str] = {model.id: model.name for model in TEXT_MODELS}
 
 
@@ -89,6 +89,9 @@ class Settings(BaseSettings):
     skye_sandbox_scope_bytes: int = Field(default=1_073_741_824, ge=1)
     skye_sandbox_total_bytes: int = Field(default=21_474_836_480, ge=1)
     skye_sandbox_max_concurrent: int = Field(default=4, ge=1, le=32)
+    skye_sandbox_network: str = "skye-sandbox-egress"
+    skye_sandbox_runner_url: str | None = None
+    skye_sandbox_runner_token: str | None = None
     composio_api_key: str | None = None
     # Connector tool calls are billed at a flat ruble rate (Composio charges per
     # call and reports no cost); the bridge timeout bounds one MCP call.
@@ -265,6 +268,8 @@ class Settings(BaseSettings):
         "skye_audio_api_key",
         "skye_audio_base_url",
         "skye_proxy_url",
+        "skye_sandbox_runner_url",
+        "skye_sandbox_runner_token",
         "skye_provider_base_url",
         mode="before",
     )

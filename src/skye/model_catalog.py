@@ -15,7 +15,7 @@ TEXT_MODELS = [
     PickerModel(id=model, name=name, tier=cast(Literal["Lightweight", "Medium", "Premium"], tier))
     for model, name, tier in [
         ("openai/gpt-6.1-terra", "GPT-6.1 Terra", "Medium"),
-        ("deepseek/deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash 1017", "Lightweight"),
+        ("deepseek/deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214", "Lightweight"),
         ("anthropic/claude-haiku-5.5", "Claude Haiku 5.5", "Lightweight"),
         ("openai/gpt-6.2-sol", "GPT-6.2 Sol", "Premium"),
         ("anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5", "Premium"),
@@ -36,7 +36,7 @@ IMAGE_MODELS = [
 # precedence; this is only the fallback when streaming omits the cost.
 TEXT_USD: dict[str, tuple[float, float, float]] = {
     "openai/gpt-6.1-terra": (1, 5, 0.05),
-    "deepseek/deepseek-v4.1-flash-1017": (0.15, 0.6, 0.003),
+    "deepseek/deepseek-v4.1-flash-1214": (0.15, 0.6, 0.003),
     "anthropic/claude-haiku-5.5": (0.1, 0.5, 0.01),
     "openai/gpt-6.2-sol": (2, 10, 0.1),
     "anthropic/claude-sonnet-5.5": (2, 10, 0.1),

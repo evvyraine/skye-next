@@ -29,11 +29,6 @@ services:
       - "127.0.0.1:8090:8090"
     volumes:
       - skye-data:/data
-      # Sandbox control: the bot spawns one Docker container per shell_exec
-      # through the host daemon. This grants the bot container control over
-      # host Docker (root-equivalent); keep the image minimal and network off
-      # unless SKYE_SANDBOX_ALLOW_NETWORK=true.
-      - /var/run/docker.sock:/var/run/docker.sock
       - skye-sandbox-work:/sandbox-work
     # Dozzle reads the container's JSON logs from the json-file driver, so cap
     # how much Docker keeps on disk.
@@ -47,12 +42,57 @@ services:
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
-    # Host docker group so user skye can drive sandbox containers.
-    # Override with DOCKER_GID if the host group id differs (default 989).
-    group_add:
-      - ${DOCKER_GID:-989}
+    depends_on:
+      sandbox-runner:
+        condition: service_healthy
     security_opt:
       - no-new-privileges:true
+
+  sandbox-runner:
+    build:
+      context: .
+      target: sandbox-runner
+    image: skye-sandbox-runner:prod
+    container_name: skye-sandbox-runner
+    env_file:
+      - .env
+    environment:
+      SKYE_SANDBOX_RUNNER_PORT: "8091"
+    volumes:
+      # Only this constrained runner holds Docker control; the bot has no socket.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - skye-sandbox-work:/sandbox-work
+    expose:
+      - "8091"
+    user: "10001:10001"
+    group_add:
+      - "0"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/health', timeout=3)"
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    labels:
+      com.skye.logs: "true"
+    restart: unless-stopped
 
   web:
     build:
@@ -94,7 +134,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./dozzle:/data
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       DOZZLE_AUTH_PROVIDER: simple
       # Show only the Skye container; drop this to see every container.
@@ -106,3 +146,8 @@ volumes:
   skye-data:
   skye-sandbox-work:
     name: skye-sandbox-work
+
+networks:
+  sandbox-egress:
+    name: skye-sandbox-egress
+    driver: bridge

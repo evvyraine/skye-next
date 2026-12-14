@@ -26,7 +26,7 @@ navigation:
     withDivider: true
     menuItems:
       - text: GitHub
-        url: https://github.com/overwaven/skye-next
+        url: https://github.com/evvyraine/skye-next
       - text: Privacy
         url: en/privacy.html
         target: _self

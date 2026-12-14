@@ -18,7 +18,7 @@ The application checks that text, image, and audio endpoints use `https://openro
 
 ## Configure
 
-Clone [skye-next](https://github.com/overwaven/skye-next), then copy `.env.example` to `.env`.
+Clone [skye-next](https://github.com/evvyraine/skye-next), then copy `.env.example` to `.env`.
 
 ```dotenv
 TELEGRAM_BOT_TOKEN=your-bot-token
@@ -62,7 +62,7 @@ For group context, disable Group Privacy in BotFather or make the bot a group ad
 
 | Variable | Default |
 | --- | --- |
-| `SKYE_DEFAULT_MODEL` | `deepseek/deepseek-v4.1-flash-1017` |
+| `SKYE_DEFAULT_MODEL` | `deepseek/deepseek-v4.1-flash-1214` |
 | `SKYE_IMAGE_MODEL` | `google/gemini-nano-banana-2.1` |
 | `SKYE_TRANSCRIPTION_MODEL` | `mistralai/voxtral-small-transcribe-3-0` |
 | `SKYE_SPEECH_MODEL` | `mistralai/voxtral-mini-tts-3-0` |
@@ -105,7 +105,7 @@ The database and media directory must already exist. For a new instance, initial
 
 Route `/api/v1/*` to Python and other chat paths to Next.js through Caddy. Keep backend ports private, strip client-supplied internal-token headers, and do not log callback query strings. First message the bot before signing into web chat.
 
-See the repository's [deployment guide](https://github.com/overwaven/skye-next/blob/master/docs/production-docker.md) for the supplied Docker deployment.
+See the repository's [deployment guide](https://github.com/evvyraine/skye-next/blob/master/docs/production-docker.md) for the supplied Docker deployment.
 
 ## Search, connectors, and scheduled tasks
 

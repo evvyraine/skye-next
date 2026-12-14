@@ -1,10 +1,13 @@
 skye-bot.com {
     encode zstd gzip
     header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
         X-Content-Type-Options nosniff
         X-Frame-Options DENY
         Referrer-Policy strict-origin-when-cross-origin
+        Permissions-Policy "camera=(), geolocation=(), microphone=()"
         -Server
+        -X-Powered-By
     }
     root * /srv/site
     @assets path /assets/* /css/* /js/* /vendor/*
@@ -15,14 +18,18 @@ skye-bot.com {
 chat.skye-bot.com {
     encode zstd gzip
     header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
         X-Content-Type-Options nosniff
         X-Frame-Options DENY
         Referrer-Policy no-referrer
+        Permissions-Policy "camera=(), geolocation=(), microphone=(self)"
         -Server
+        -X-Powered-By
     }
     handle /api/v1/* {
         reverse_proxy skye:8090 {
             header_up -X-Skye-Internal-Token
+            header_up X-Real-IP {remote_host}
             flush_interval -1
         }
     }

@@ -15,6 +15,7 @@ from io import BytesIO
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import aiohttp
 import structlog
 from agents import FunctionTool, function_tool
 from openai import AsyncOpenAI
@@ -75,6 +76,9 @@ class SandboxService:
         scope_bytes: int = DEFAULT_SCOPE_BYTES,
         total_bytes: int = DEFAULT_TOTAL_BYTES,
         max_concurrent: int = DEFAULT_MAX_CONCURRENT,
+        network: str = "default",
+        runner_url: str | None = None,
+        runner_token: str | None = None,
     ) -> None:
         self.image = image
         self.timeout_seconds = timeout_seconds
@@ -86,6 +90,11 @@ class SandboxService:
         self.scope_bytes = scope_bytes
         self.total_bytes = total_bytes
         self.max_concurrent = max_concurrent
+        self.network = network
+        self.runner_url = runner_url.rstrip("/") if runner_url else None
+        self.runner_token = runner_token
+        if self.runner_url and not self.runner_token:
+            raise ValueError("SKYE_SANDBOX_RUNNER_TOKEN is required with a runner URL")
         self._slots = asyncio.BoundedSemaphore(max_concurrent)
         self._mountpoint: str | None = None
         self._mountpoint_checked = False
@@ -174,6 +183,49 @@ class SandboxService:
             raise ValueError("Use a relative path inside the workspace.")
         return candidate
 
+    async def _execute_remote(
+        self,
+        scope: Scope,
+        command: str,
+        *,
+        stdin: bytes | None,
+        timeout: float,
+    ) -> SandboxResult:
+        if not self.runner_url or not self.runner_token:
+            raise SandboxUnavailableError("The sandbox runner is not configured.")
+        payload: dict[str, Any] = {
+            "scope": _scope_key(scope),
+            "command": command,
+            "timeout": timeout,
+        }
+        if stdin is not None:
+            payload["stdin"] = base64.b64encode(stdin).decode("ascii")
+        try:
+            async with (
+                aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=timeout + 15)
+                ) as session,
+                session.post(
+                    f"{self.runner_url}/execute",
+                    json=payload,
+                    headers={"Authorization": f"Bearer {self.runner_token}"},
+                ) as response,
+            ):
+                if response.status != 200:
+                    log.warning("sandbox_runner_rejected", status=response.status)
+                    raise SandboxUnavailableError("The sandbox could not start.")
+                data = await response.json()
+        except (aiohttp.ClientError, TimeoutError, ValueError, OSError) as error:
+            log.warning("sandbox_runner_failed", error=type(error).__name__)
+            raise SandboxUnavailableError("The sandbox could not start.") from error
+        if not isinstance(data, dict):
+            raise SandboxUnavailableError("The sandbox returned an invalid result.")
+        return SandboxResult(
+            _truncate(str(data.get("stdout", "")).encode("utf-8")),
+            _truncate(str(data.get("stderr", "")).encode("utf-8")),
+            bool(data.get("timed_out", False)),
+        )
+
     async def execute(
         self,
         scope: Scope,
@@ -182,11 +234,16 @@ class SandboxService:
         stdin: bytes | None = None,
         timeout: float | None = None,
     ) -> SandboxResult:
+        seconds = timeout if timeout is not None else float(self.timeout_seconds)
+        if self.runner_url:
+            self._touch(scope)
+            return await self._execute_remote(
+                scope, command, stdin=stdin, timeout=seconds
+            )
         if not shutil.which("docker"):
             raise SandboxUnavailableError("Docker is not available.")
         self._touch(scope)
         mount, workdir = await self._container_target(scope)
-        seconds = timeout if timeout is not None else float(self.timeout_seconds)
         name = f"skye-sbx-{uuid.uuid4().hex[:16]}"
         argv = [
             "docker",
@@ -196,13 +253,15 @@ class SandboxService:
             "--name",
             name,
             "--network",
-            "default" if self.allow_network else "none",
+            self.network if self.allow_network else "none",
             "--memory",
             "512m",
             "--cpus",
             "1.0",
             "--pids-limit",
             "128",
+            "--ulimit",
+            "nofile=1024:1024",
             "--cap-drop",
             "ALL",
             "--security-opt",

@@ -1,52 +1,34 @@
 ---
 title: "Meet Skye"
-description: "A calm assistant in Telegram. You write. She helps finish the work."
+description: "Give Skye a task in Telegram, connect your apps and schedule recurring work."
 ---
 
-# Meet Skye
+# Skye in Telegram
 
-Skye is a personal assistant in Telegram. Write to her the way you write to a person: short, by voice, with a photo or a file. She picks up the context and helps you finish the task.
+<div class="skye-cover"></div>
 
-There is no extra app to install. If you prefer a browser, there is also a web chat at [chat.skye-bot.com](https://chat.skye-bot.com).
+Skye is an AI agent for private and group chats. Send a message or a voice note and close the chat. Skye keeps working and sends you the result.
 
-**[Open Skye](https://t.me/skye_ai_bot)**
+<a class="skye-start" href="https://t.me/skye_ai_bot">Open in Telegram</a>
 
-Starts a chat in Telegram.
+## Your first task
 
-## What she can do
+Send two weekly order exports and ask:
 
-- **Talk it through.** Ask a question, think out loud, or hand her a half-finished idea. She keeps the thread.
-- **Listen and speak.** Send a voice note, or ask for an answer as a voice message.
-- **See images.** Send a photo to describe, read, or edit. Or ask her to create a new picture.
-- **Read documents.** PDFs, text, code, spreadsheets, and slides. Summaries, comparisons, key numbers.
-- **Search the web.** Fresh facts and readable pages with sources, when web search is configured.
-- **Work with files and code.** A private workspace where she runs commands, writes files, and hands the result back.
-- **Remember.** Small facts you want kept, private to you or shared with a group.
-- **Learn jobs.** Upload a skill, connect an app, or build a custom agent.
-- **Run on a schedule.** Recurring tasks that return to their original chat.
+> Compare sales by city. Exclude returns, investigate the biggest changes and send me a spreadsheet with the calculations.
 
-**[Write to her](chat.md)**
+Skye can write and run code in a sandbox. You can reuse [files from the chat](chat.md) in later messages. Try asking her to run the numbers again without wholesale orders.
 
-Text, voice, photos, files, and groups.
+## Run the task every week
 
-**[What she can do](features.md)**
+1. [Connect the apps](tools.md) where Skye can find the data.
+2. Save your calculation rules as a skill. For a dedicated reporting agent, set instructions and choose tools in `/agents`.
+3. Set up an automation: “Every Monday at 9 am, compare the last two weeks and send the report here.”
 
-The full list, in plain words.
+## Manage your work
 
-**[Your tools](tools.md)**
+- [Projects](projects.md) keep chats and instructions separate for each client or topic.
+- [Model selection](features.md) in `/models` lets you match a model to your task and budget.
+- [Free limits and Sparks](plans.md) are available in `/account`. You can start for free.
 
-Connectors, skills, custom agents, and automations.
-
-**[Sparks and access](plans.md)**
-
-Free allowances, Sparks, and Telegram Stars.
-
-## Try this first
-
-{% note tip %}
-
-Send a voice note and ask her to turn it into a plan. Or attach a document and ask for the decisions and the risks.
-
-{% endnote %}
-
-Ready for the details? Start with [Write to her](chat.md), then browse [What she can do](features.md).
+Browse [examples](examples.md) or the [command list](commands.md). To continue in [web chat](https://chat.skye-bot.com), message Skye in Telegram first.
