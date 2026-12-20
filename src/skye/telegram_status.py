@@ -118,8 +118,12 @@ class TelegramStatus:
                     delay = max(delay, error.retry_after)
                 with suppress(TimeoutError):
                     await asyncio.wait_for(self._closed.wait(), timeout=delay)
-        except Exception:
-            log.warning("status_update_failed")
+        except Exception as error:
+            log.warning(
+                "status_update_failed",
+                error=type(error).__name__,
+                operation="send" if self.message is None else "edit",
+            )
 
     async def close(self) -> None:
         # Let any in-flight send return its id before deleting the message.
@@ -129,5 +133,5 @@ class TelegramStatus:
             try:
                 async with asyncio.timeout(4):
                     await self._rich.delete(self.message)
-            except Exception:
-                log.warning("status_delete_failed")
+            except Exception as error:
+                log.warning("status_delete_failed", error=type(error).__name__)

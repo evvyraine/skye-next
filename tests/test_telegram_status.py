@@ -30,7 +30,24 @@ async def test_live_turn_stop_and_privacy(private: bool, display: bool, payer: i
     chat = Chat(id=context.chat_id, type=context.chat_type)
     now = datetime.now(UTC)
     request = Message(message_id=1, date=now, chat=chat, text="hello")
-    live = Message(message_id=2, date=now, chat=chat)
+    # Telegram echoes the rendered row. A decoder failure here loses the
+    # message ID after delivery, preventing both updates and cleanup.
+    live = Message.model_validate(
+        {
+            "message_id": 2,
+            "date": now,
+            "chat": chat,
+            "rich_message": {
+                "blocks": [
+                    {"type": "paragraph", "text": "0s"},
+                    {
+                        "type": "buttons",
+                        "buttons": [{"text": "Stop", "style": "danger", "callback_data": "stop:x"}],
+                    },
+                ]
+            },
+        }
+    )
     app = object.__new__(TelegramApp)
     app.bot = AsyncMock()
     app.bot.send_rich_message.return_value = live
