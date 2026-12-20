@@ -90,13 +90,24 @@ def _bundle_from_markdown(filename: str, data: bytes) -> SkillBundle:
     return SkillBundle(name, description, f"{name}.zip", _zip_files(files), files)
 
 
+def main_skill_path(paths: Sequence[str]) -> str:
+    candidates = [p for p in paths if PurePosixPath(p).name.lower() == "skill.md"]
+    if len(candidates) == 1:
+        return candidates[0]
+    # A wrapper directory is optional; examples below the root are data.
+    roots = {p.split("/", 1)[0] for p in paths}
+    depth = 1 if len(roots) == 1 and all("/" in p for p in paths) else 0
+    main = [p for p in candidates if p.count("/") == depth]
+    if len(main) != 1:
+        raise SkillError("The zip must contain exactly one SKILL.md at its root.")
+    return main[0]
+
+
 def _bundle_from_zip(filename: str, data: bytes, *, max_bytes: int) -> SkillBundle:
     members = _read_zip(data, max_bytes=max_bytes)
-    skill_md = [path for path in members if PurePosixPath(path).name.lower() == "skill.md"]
-    if len(skill_md) != 1:
-        raise SkillError("The zip must contain exactly one SKILL.md.")
+    skill_md = main_skill_path(tuple(members))
     try:
-        text = members[skill_md[0]].decode("utf-8")
+        text = members[skill_md].decode("utf-8")
     except UnicodeDecodeError as error:
         raise SkillError("SKILL.md must be UTF-8.") from error
     name, description = parse_skill_markdown(text)
@@ -232,7 +243,53 @@ class SkillService:
         return skill
 
     async def mounted(self, scope: Scope) -> tuple[Skill, ...]:
-        return tuple(await self.database.list_skills(scope))
+        installed = await self.list(scope)
+        if not installed:
+            return ()
+        disabled = await self.disabled_ids(scope)
+        return tuple(skill for skill in installed if skill.id not in disabled)
+
+    async def disabled_ids(self, scope: Scope) -> set[str]:
+        rows = await self.database.fetch_all(
+            """SELECT id FROM skills JOIN disabled_skills ON skill_id = id
+               WHERE scope_kind = ? AND scope_id = ?""",
+            (scope.kind, scope.id),
+        )
+        return {row[0] for row in rows}
+
+    async def set_active(self, scope: Scope, skill_id: str, active: bool) -> None:
+        async with self.database.transaction() as conn:
+            await self.require(scope, skill_id)
+            await conn.execute(
+                "DELETE FROM disabled_skills WHERE skill_id = ?"
+                if active
+                else "INSERT OR IGNORE INTO disabled_skills (skill_id) VALUES (?)",
+                (skill_id,),
+            )
+        await self.database.notify_resource(scope, "skill", skill_id)
+
+    async def update(self, scope: Scope, skill_id: str, markdown: str) -> Skill:
+        current = await self.require(scope, skill_id)
+        data = markdown.encode()
+        bundle = bundle_from_upload("SKILL.md", data, max_bytes=self.max_bytes)
+        if current.file_count > 1:
+            files = _read_zip(current.archive, max_bytes=self.max_bytes)
+            files[main_skill_path(tuple(files))] = data
+            packed = _zip_files(tuple(files.items()))
+            bundle = bundle_from_upload("bundle.zip", packed, max_bytes=self.max_bytes)
+        try:
+            cursor = await self.database.execute_write(
+                """UPDATE skills SET name=?, description=?, filename=?, archive=?, file_count=?
+                   WHERE id=? AND scope_kind=? AND scope_id=? AND archive=?""",
+                (bundle.name, bundle.description, bundle.filename, bundle.archive,
+                 bundle.file_count, skill_id, scope.kind, scope.id, current.archive),
+            )
+        except sqlite3.IntegrityError as error:
+            raise SkillError("That skill name is already in use.") from error
+        if not cursor.rowcount:
+            raise SkillError("Skill changed. Read it again before updating.")
+        await self.database.notify_resource(scope, "skill", skill_id)
+        return await self.require(scope, skill_id)
 
     async def upload(self, scope: Scope, created_by: int, filename: str, data: bytes) -> Skill:
         existing = await self.database.list_skills(scope)

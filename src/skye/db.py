@@ -318,6 +318,10 @@ CREATE TABLE IF NOT EXISTS skills (
 CREATE INDEX IF NOT EXISTS skills_scope
 ON skills(scope_kind, scope_id, created_at);
 
+CREATE TABLE IF NOT EXISTS disabled_skills (
+    skill_id TEXT PRIMARY KEY REFERENCES skills(id) ON DELETE CASCADE
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     content,
     category,

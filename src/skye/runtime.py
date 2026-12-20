@@ -52,12 +52,15 @@ from .audio import AudioService
 from .automations import AutomationService
 from .citations import sanitize_citations, url_citations
 from .config import Settings
-from .connectors import ConnectorService, ConnectorSession
+from .connectors import POPULAR_APPS, ConnectorService, ConnectorSession
 from .conversations import ConversationService
 from .custom_agents import AGENT_CAPABILITIES, AgentComposition, CustomAgentService
+from .discovery import MANAGEMENT_HINT, SEARCH_HINT, discoverable
 from .exa import ExaService
 from .images import ImageProvider, ImageService, TurnImages, turn_sources
 from .library import MediaLibrary
+from .manage_preferences import preference_tools
+from .manage_profiles import profile_tools
 from .memory import MemoryService
 from .model_catalog import TEXT_USD
 from .models import (
@@ -72,7 +75,7 @@ from .moderation import ModerationService
 from .pricing import DEFAULT_IMAGE_PRICE, IMAGE_PRICES, TurnUsage
 from .sandbox import SandboxService, ScopeSandbox, turn_files
 from .sessions import DatabaseSession, without_inline_payloads
-from .skills import SkillService
+from .skills import SkillService, main_skill_path
 
 log = structlog.get_logger()
 TextCallback = Callable[[str], Awaitable[None]]
@@ -137,6 +140,27 @@ _IMAGE_WORD_COUNTS = {
 }
 _MAX_IMAGES_PER_TURN = 5
 _TOOL_LABELS: dict[str, str] = {
+    "tool_search": "Tool search",
+    "manage_agent": "Custom agent",
+    "manage_skill": "Skill management",
+    "read_skill": "Read skill",
+    "set_model": "Change model",
+    "get_models": "Model preferences",
+    "list_models": "Model catalog",
+    "list_projects": "List projects",
+    "get_project": "Read project",
+    "create_project": "Create project",
+    "update_project": "Update project",
+    "select_project": "Switch project",
+    "delete_project": "Delete project",
+    "reset_project": "Reset project",
+    "web_fetch": "Read web page",
+    "python": "Python",
+    "read_file": "Read file",
+    "write_file": "Write file",
+    "list_files": "List files",
+    "deliver_file": "Deliver file",
+    "send_voice": "Voice message",
     "web_search": "Searched the web",
     "web_search_call": "Searched the web",
     "image_generation": "Generating image",
@@ -164,6 +188,8 @@ def safe_tool_label(name: str) -> str:
     """Public labels are curated; raw third-party names never reach a transcript."""
     if name.startswith("agent_"):
         return "Asked a specialist"
+    if "__" in name:
+        return "Connected app"
     return _TOOL_LABELS.get(name, "Used a tool")
 
 
@@ -340,6 +366,36 @@ class RunEvent:
     image: bytes = b""
     provider_response_id: str = ""
     usage_snapshot: TurnUsage | None = None
+    public_action: str = ""
+
+
+def _public_action(event: RunEvent, connectors: dict[str, int]) -> str:
+    """Expose only fixed vocabulary, counts and run-local ordinals to Telegram."""
+    prefix, separator, operation = event.tool_name.partition("__")
+    if separator:
+        number = connectors.setdefault(prefix, len(connectors) + 1)
+        words = re.split("[_-]+", operation.lower())
+        app = next((title for slug, title in POPULAR_APPS if slug in words), "MCP")
+        verbs = {"create", "update", "get", "fetch", "send", "list", "search", "delete", "read"}
+        verb = next((word for word in words if word in verbs), "call")
+        return f"{app} · Connector {number} · {verb.title()}"
+    if not event.tool_args:
+        return ""
+    try:
+        args = json.loads(event.tool_args)
+    except ValueError:
+        return ""
+    if not isinstance(args, dict):
+        return ""
+    if event.tool_name in {"manage_agent", "manage_skill"}:
+        action = args.get("action")
+        if action in ("list", "get", "create", "update", "delete", "activate", "deactivate"):
+            return str(action).title()
+    if event.tool_name in {"list_models", "set_model"}:
+        return "Image" if args.get("kind") == "image" else "Text"
+    if event.tool_name in {"web_search", "tool_search"}:
+        return f"Query · {len(str(args.get('query', '')).split())} words"
+    return ""
 
 
 @dataclass(slots=True)
@@ -794,6 +850,51 @@ class AgentRuntime:
             else None
         )
 
+    def _priced_usage(
+        self,
+        raw: TurnUsage,
+        settings: ChatSettings,
+        selected_images: ImageProvider | None,
+        connector_session: ConnectorSession | None,
+    ) -> TurnUsage:
+        usage = replace(
+            raw,
+            model=settings.model,
+            image_model=(
+                selected_images.model
+                if isinstance(selected_images, ImageService)
+                else raw.image_model
+            ),
+            connector_calls=(connector_session.calls if connector_session else 0),
+        )
+        if "openrouter.ai" in (self.config.provider_base_url or ""):
+            chat_cost_usd = usage.provider_cost_rub
+            if chat_cost_usd is None and settings.model in TEXT_USD:
+                inp, out, cached = TEXT_USD[settings.model]
+                chat_cost_usd = (
+                    max(0, usage.input_tokens - usage.cached_tokens) * inp
+                    + usage.output_tokens * out
+                    + usage.cached_tokens * cached
+                ) / 1_000_000
+            image_cost = (
+                selected_images.cost_usd * self.config.skye_usd_to_rub
+                if isinstance(selected_images, ImageService)
+                and selected_images.cost_usd is not None
+                else usage.images
+                * IMAGE_PRICES.get(usage.image_model or "", DEFAULT_IMAGE_PRICE)
+            )
+            if chat_cost_usd is not None:
+                usage = replace(
+                    usage,
+                    provider_cost_rub=(
+                        chat_cost_usd * self.config.skye_usd_to_rub
+                        + image_cost
+                        + usage.connector_calls
+                        * self.config.skye_connector_call_rub
+                    ),
+                )
+        return usage
+
     async def run(
         self,
         context: RequestContext,
@@ -808,6 +909,7 @@ class AgentRuntime:
         on_reply: ReplyCallback | None = None,
         on_voice: VoiceCallback | None = None,
         manage_automations: bool = False,
+        manage_resources: bool = False,
         awaiting_reply: bool = True,
         transport: str = "telegram",
         canonical_run_id: str | None = None,
@@ -859,7 +961,23 @@ class AgentRuntime:
             turn_sandbox: ScopeSandbox | None = None
             connector_stack = AsyncExitStack()
             connector_session: ConnectorSession | None = None
+            connector_numbers: dict[str, int] = {}
+
+            async def report(event: RunEvent) -> None:
+                if on_event is None:
+                    return
+                if event.kind == "tool":
+                    event = replace(event, public_action=_public_action(event, connector_numbers))
+                if event.kind == "usage" and event.usage_snapshot is not None:
+                    priced = self._priced_usage(
+                        event.usage_snapshot, settings, selected_images, connector_session
+                    )
+                    event = replace(event, usage_snapshot=priced)
+                await on_event(event)
+
             try:
+                if manage_resources:
+                    await report(RunEvent(kind="model", text=settings.model))
                 if active.cancel.is_set():
                     raise asyncio.CancelledError
                 session_id = conversation_id or await self.conversations.get_or_create(
@@ -948,6 +1066,7 @@ class AgentRuntime:
                     files=self.files,
                     connector_tools=connector_tools,
                     connector_labels=connector_labels,
+                    manage_resources=manage_resources,
                 )
                 async with self._provider_slot(active, context, key):
                     if active.cancel.is_set():
@@ -968,7 +1087,7 @@ class AgentRuntime:
                             active,
                             context,
                             delivery,
-                            on_event,
+                            report if manage_resources else on_event,
                             turn_images,
                         )
                         auto_files, auto_images = (
@@ -978,42 +1097,9 @@ class AgentRuntime:
                         )
                         images = (*output.images, *auto_images)
                         files = (*output.files, *auto_files, *delivery.files)
-                        usage = replace(
-                            output.usage,
-                            model=settings.model,
-                            image_model=(
-                                selected_images.model
-                                if isinstance(selected_images, ImageService)
-                                else output.usage.image_model
-                            ),
-                            connector_calls=(connector_session.calls if connector_session else 0),
+                        usage = self._priced_usage(
+                            output.usage, settings, selected_images, connector_session
                         )
-                        if "openrouter.ai" in (self.config.provider_base_url or ""):
-                            chat_cost_usd = usage.provider_cost_rub
-                            if chat_cost_usd is None and settings.model in TEXT_USD:
-                                inp, out, cached = TEXT_USD[settings.model]
-                                chat_cost_usd = (
-                                    max(0, usage.input_tokens - usage.cached_tokens) * inp
-                                    + usage.output_tokens * out
-                                    + usage.cached_tokens * cached
-                                ) / 1_000_000
-                            image_cost = (
-                                selected_images.cost_usd * self.config.skye_usd_to_rub
-                                if isinstance(selected_images, ImageService)
-                                and selected_images.cost_usd is not None
-                                else usage.images
-                                * IMAGE_PRICES.get(usage.image_model or "", DEFAULT_IMAGE_PRICE)
-                            )
-                            if chat_cost_usd is not None:
-                                usage = replace(
-                                    usage,
-                                    provider_cost_rub=(
-                                        chat_cost_usd * self.config.skye_usd_to_rub
-                                        + image_cost
-                                        + usage.connector_calls
-                                        * self.config.skye_connector_call_rub
-                                    ),
-                                )
                         log.info(
                             "turn_finished",
                             kind="turn",
@@ -1272,6 +1358,7 @@ class AgentRuntime:
         # Remember names from the matching call events so outputs are labelled
         # correctly and delivery tools stay hidden.
         tool_names: dict[str, str] = {}
+        progress = TurnUsage()
         try:
             async for event in result.stream_events():
                 if active.cancel.is_set():
@@ -1300,6 +1387,9 @@ class AgentRuntime:
                         if isinstance(ref, str) and not ref.startswith("__fake"):
                             references.add(ref)
                         snapshot = _usage_from(getattr(response, "usage", None))
+                        if snapshot is not None and data.type == "response.completed":
+                            progress = _accumulate(progress, snapshot)
+                            await on_event(RunEvent(kind="usage", usage_snapshot=progress))
                         if snapshot is not None and snapshot.provider_cost_rub is not None:
                             snapshot = replace(
                                 snapshot,
@@ -1340,6 +1430,11 @@ class AgentRuntime:
                         tool_id=tool.tool_id,
                     )
                     await on_event(tool)
+                    if tool.tool_status == "done":
+                        progress = replace(
+                            progress, images=len(turn_images.images) if turn_images else 0
+                        )
+                        await on_event(RunEvent(kind="usage", usage_snapshot=progress))
         except Exception as error:
             if started_streaming:
                 log.warning(
@@ -1451,6 +1546,7 @@ class AgentRuntime:
         files: MediaLibrary | None = None,
         connector_tools: tuple[Tool, ...] = (),
         connector_labels: tuple[str, ...] = (),
+        manage_resources: bool = False,
     ) -> Agent[None]:
         composition = composition or AgentComposition(None, ())
         delivery = delivery or TurnDelivery()
@@ -1511,6 +1607,14 @@ class AgentRuntime:
             )
             for item in composition.specialists
         )
+        if manage_resources:
+            database = self.conversations.database
+            tools.extend(preference_tools(database, context, self.config))
+            tools.extend(profile_tools(database, context, self.config))
+            instructions += MANAGEMENT_HINT
+        if manage_resources or connector_tools or len(tools) > 6:
+            tools = discoverable(tools)
+            instructions += SEARCH_HINT
         return Agent(
             name=active.version.name if active else "Skye",
             instructions=instructions,
@@ -1638,11 +1742,12 @@ class AgentRuntime:
                 return "Use a relative path inside the skill bundle."
             with zipfile.ZipFile(io.BytesIO(skill.archive)) as archive:
                 names = [name for name in archive.namelist() if not name.endswith("/")]
-                matches = [
-                    name
-                    for name in names
-                    if name == requested or name == f"{skill.name}/{requested}"
-                ]
+                main = main_skill_path(names)
+                root = main.rpartition("/")[0]
+                relative = f"{root}/{requested}" if root else requested
+                if requested == "SKILL.md":
+                    relative = main
+                matches = [name for name in names if name in {requested, relative}]
                 if len(matches) != 1:
                     available = ", ".join(names[:100])
                     return f"File not found. Available files: {available}"
@@ -1689,6 +1794,9 @@ class AgentRuntime:
         if self.exa is not None and "web" in installed.version.capabilities:
             tools.extend(self.exa.tools())
         tools.extend(connector_tools)
+        if tools:
+            tools = discoverable(tools)
+            instructions += SEARCH_HINT
         return Agent(
             name=installed.version.name,
             instructions=instructions,
@@ -1850,6 +1958,17 @@ def _usage_details(
     )
 
 
+def _accumulate(total: TurnUsage, part: TurnUsage) -> TurnUsage:
+    return replace(
+        total,
+        input_tokens=total.input_tokens + part.input_tokens,
+        output_tokens=total.output_tokens + part.output_tokens,
+        cached_tokens=total.cached_tokens + part.cached_tokens,
+        reasoning_tokens=total.reasoning_tokens + part.reasoning_tokens,
+        provider_cost_rub=_add_cost(total.provider_cost_rub, part.provider_cost_rub),
+    )
+
+
 def _usage_from_responses(result: RunResultStreaming) -> TurnUsage:
     total = TurnUsage()
     found = False
@@ -1860,13 +1979,9 @@ def _usage_from_responses(result: RunResultStreaming) -> TurnUsage:
             continue
         found = True
         part = part or TurnUsage()
-        total = TurnUsage(
+        total = replace(
+            _accumulate(total, part),
             model=total.model or part.model or (model if isinstance(model, str) else None),
-            input_tokens=total.input_tokens + part.input_tokens,
-            output_tokens=total.output_tokens + part.output_tokens,
-            cached_tokens=total.cached_tokens + part.cached_tokens,
-            reasoning_tokens=total.reasoning_tokens + part.reasoning_tokens,
-            provider_cost_rub=_add_cost(total.provider_cost_rub, part.provider_cost_rub),
         )
     return total if found else TurnUsage()
 

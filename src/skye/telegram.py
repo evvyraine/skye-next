@@ -8,6 +8,8 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
+from functools import cached_property
+from time import monotonic
 from typing import Any, Literal, cast
 
 import structlog
@@ -76,6 +78,7 @@ from .runtime import (
     _input_metadata,
     leftover_reply,
     safe_tool_label,
+    telegram_run_key,
 )
 from .skills import SkillError, SkillPanel, SkillService, SkillWizard
 from .sparks import (
@@ -96,9 +99,10 @@ from .telegram_projects import (
     project_reply_keyboard,
 )
 from .telegram_receipts import activity_category, album_media, message_media
+from .telegram_status import TelegramStatus
 from .telegram_threads import thread_id
 from .turns import Admission, BusyTurn, DuplicateRun, TurnService
-from .ui import MODEL_PROVIDER_ICONS, Icon, activity_message
+from .ui import MODEL_PROVIDER_ICONS, Icon
 from .web_events import WebEventStore
 
 log = structlog.get_logger()
@@ -239,6 +243,7 @@ class TelegramApp:
         self.router.message.register(self.models, Command("models"))
         self.router.message.register(self.projects, Command("projects"))
         self.router.message.register(self.threads_command, Command("threads"))
+        self.router.callback_query.register(self.status_callback, F.data.startswith("stop:"))
         self.router.callback_query.register(self.thread_callback, F.data.startswith("thread:"))
         self.router.message.register(
             self.projects,
@@ -1080,7 +1085,6 @@ class TelegramApp:
             context,
             conversation_id=project.openai_conversation_id,
             extra_instructions=project.instructions,
-            draft=False,
             resolved=True,
         )
 
@@ -1091,7 +1095,6 @@ class TelegramApp:
         *,
         conversation_id: str | None = None,
         extra_instructions: str | None = None,
-        draft: bool | None = None,
         resolved: bool = False,
     ) -> None:
         extra = extra_instructions or ""
@@ -1114,7 +1117,6 @@ class TelegramApp:
             CATCHUP_PROMPT,
             conversation_id=conversation_id,
             extra_instructions=extra,
-            draft=draft,
         )
 
     async def reset(self, message: Message) -> None:
@@ -1141,6 +1143,28 @@ class TelegramApp:
             await self.rich.send(message, str(error))
             return
         await self.rich.send(message, "Conversation reset. Long-term memory was not changed.")
+
+    @cached_property
+    def _statuses(self) -> dict[str, TelegramStatus]:
+        return {}
+
+    async def status_callback(self, callback: CallbackQuery) -> None:
+        status = self._statuses.get(callback.data or "")
+        source = callback.message
+        if (
+            status is None
+            or source is None
+            or status.message is None
+            or source.chat.id != status.message.chat.id
+            or source.message_id != status.message.message_id
+        ):
+            await callback.answer("This request is no longer active.")
+        elif callback.from_user.id != status.requester:
+            await callback.answer("Only the requester can stop this run.", show_alert=True)
+        else:
+            self._statuses.pop(status.token)
+            stopped = self.runtime.stop_key(status.key)
+            await callback.answer("Stopping…" if stopped else "This request is no longer active.")
 
     async def stop(self, message: Message) -> None:
         context = self._context(message)
@@ -1604,6 +1628,7 @@ class TelegramApp:
         raise ValueError("Unknown admin action.")
 
     async def chat(self, message: Message) -> None:
+        started = monotonic()
         context = self._context(message)
         if context is None:
             return
@@ -1651,6 +1676,7 @@ class TelegramApp:
             user_input,
             conversation_id=conversation_id,
             extra_instructions=extra_instructions,
+            started=started,
             **album_kwargs,
         )
 
@@ -1689,7 +1715,6 @@ class TelegramApp:
                 automation_turn_text(item, body),
                 conversation_id=conversation_id,
                 extra_instructions=extra_instructions,
-                draft=False,
                 allow_automation_management=item.kind != "webhook",
             )
         except TelegramAPIError:
@@ -1708,10 +1733,11 @@ class TelegramApp:
         *,
         conversation_id: str | None = None,
         extra_instructions: str = "",
-        draft: bool | None = None,
+        started: float | None = None,
         received_album: Sequence[MediaGroupItem] = (),
         allow_automation_management: bool = True,
     ) -> None:
+        requested_at = monotonic() if started is None else started
         current = await self.database.get_settings(context.scope)
         payer_id = await self.sparks.payer(context)
         complimentary = await self.quota.complimentary(context, billed_user_id=payer_id)
@@ -1723,16 +1749,11 @@ class TelegramApp:
             manage_automations = allow_automation_management and await self._can_edit(context)
         except TelegramAPIError:
             manage_automations = False
-        placeholder: Message | None = None
-        use_draft = False
         awaiting_reply = message is not None
-        if message is not None:
-            use_draft = context.chat_type == "private" if draft is None else draft
-            if use_draft:
-                await self.rich.draft(message)
-            else:
-                placeholder = await self._thinking(message, context)
-        last_target = message or placeholder
+        last_target = message
+        status: TelegramStatus | None = None
+        run_key = telegram_run_key(context.chat_id, context.thread_id)
+        billed_to = payer_id
         sent_holder = {"count": 0}
         canonical_thread = None
         canonical_run_id: str | None = None
@@ -1776,7 +1797,23 @@ class TelegramApp:
             await activity.show(selected)
 
         async def on_event(event: RunEvent) -> None:
-            nonlocal used_tool
+            nonlocal used_tool, status
+            if message is not None and event.kind == "model" and status is None:
+                visible = current.sparks_display and (
+                    context.chat_type == "private" or billed_to == context.user_id
+                )
+                status = TelegramStatus(
+                    self.rich,
+                    message,
+                    context.user_id,
+                    run_key,
+                    requested_at,
+                    event.text,
+                    self.sparks if visible else None,
+                )
+                self._statuses[status.token] = status
+            elif status is not None:
+                status.update(event)
             if (
                 turns is not None
                 and canonical_run_id is not None
@@ -1853,18 +1890,17 @@ class TelegramApp:
                 )
 
         async def on_reply(text: str, reply_to: int | None = None) -> None:
-            nonlocal placeholder, last_target
+            nonlocal last_target
             last_target = await self._post_visible(
                 message,
                 context,
-                placeholder,
+                None,
                 text,
                 first=sent_holder["count"] == 0,
                 reply_to=reply_to,
                 **({"on_delivered": record_delivery} if canonical_thread is not None else {}),
             )
             sent_holder["count"] += 1
-            placeholder = None
 
         async def record_media(target: Message) -> None:
             if (
@@ -1886,11 +1922,8 @@ class TelegramApp:
                     )
 
         async def on_voice(audio: bytes, reply_to: int | None = None) -> None:
-            nonlocal placeholder, last_target
+            nonlocal last_target
             await activity.send("upload_voice")
-            if placeholder is not None:
-                await self.rich.delete(placeholder)
-                placeholder = None
             markup = None
             if (
                 sent_holder["count"] == 0
@@ -1936,7 +1969,9 @@ class TelegramApp:
                 async def execute(
                     admission: Admission | None = None, run_id: str | None = None
                 ) -> RunOutput:
-                    nonlocal canonical_run_id
+                    nonlocal canonical_run_id, run_key, billed_to
+                    if admission is not None:
+                        billed_to = admission.payer_id
                     canonical_run_id = run_id
                     if canonical_thread is not None and message is not None:
                         assert threads is not None
@@ -1966,8 +2001,9 @@ class TelegramApp:
                     kwargs: dict[str, Any] = {}
                     if run_id is not None:
                         assert canonical_thread is not None
+                        run_key = f"thread:{canonical_thread.record.id}"
                         kwargs = {
-                            "run_key": f"thread:{canonical_thread.record.id}",
+                            "run_key": run_key,
                             "canonical_run_id": run_id,
                         }
                     run_context = (
@@ -1975,20 +2011,28 @@ class TelegramApp:
                         if canonical_thread is None
                         else replace(context, conversation_thread_id=canonical_thread.record.id)
                     )
-                    return await self.runtime.run(
-                        run_context,
-                        current,
-                        user_input,
-                        on_text,
-                        conversation_id=conversation_id,
-                        extra_instructions=extra_instructions,
-                        manage_automations=manage_automations,
-                        on_event=on_event,
-                        on_reply=on_reply,
-                        on_voice=on_voice,
-                        awaiting_reply=awaiting_reply,
-                        **kwargs,
-                    )
+                    if message is not None:
+                        kwargs["manage_resources"] = True
+                    try:
+                        return await self.runtime.run(
+                            run_context,
+                            current,
+                            user_input,
+                            on_text,
+                            conversation_id=conversation_id,
+                            extra_instructions=extra_instructions,
+                            manage_automations=manage_automations,
+                            on_event=on_event,
+                            on_reply=on_reply,
+                            on_voice=on_voice,
+                            awaiting_reply=awaiting_reply,
+                            **kwargs,
+                        )
+                    finally:
+                        # Revoke the button before yielding to another run on this key.
+                        if status is not None:
+                            self._statuses.pop(status.token, None)
+                            await status.close()
 
                 if turns is not None and canonical_thread is not None:
                     # Automation keys are supplied by the explicit binding path;
@@ -2031,7 +2075,7 @@ class TelegramApp:
                     message,
                     context,
                     last_target,
-                    placeholder,
+                    None,
                     output,
                     awaiting_reply=awaiting_reply,
                     activity=activity,
@@ -2077,7 +2121,7 @@ class TelegramApp:
                         )
         except AllowanceError as error:
             if message is not None:
-                await self._finish_turn(message, context, placeholder, str(error))
+                await self._finish_turn(message, context, None, str(error))
         except DuplicateRun:
             # A Telegram update redelivery must not execute or charge twice.
             return
@@ -2086,7 +2130,7 @@ class TelegramApp:
                 await self._finish_turn(
                     message,
                     context,
-                    placeholder,
+                    None,
                     "This thread already has an active request. Use /stop first.",
                 )
         except TimeoutError:
@@ -2094,30 +2138,26 @@ class TelegramApp:
                 await self._finish_turn(
                     message,
                     context,
-                    placeholder,
+                    None,
                     f"This took too long, so I stopped it.{retry_hint}",
                 )
                 remember_failed()
         except asyncio.CancelledError:
             if sent_holder["count"] == 0 and awaiting_reply:
-                await self._finish_turn(message, context, placeholder, "Stopped.")
-            elif placeholder is not None and sent_holder["count"] == 0:
-                await self.rich.delete(placeholder)
+                await self._finish_turn(message, context, None, "Stopped.")
         except ContextLimitError as error:
             if sent_holder["count"] == 0:
-                await self._finish_turn(message, context, placeholder, f"{error}{retry_hint}")
+                await self._finish_turn(message, context, None, f"{error}{retry_hint}")
                 remember_failed()
         except StreamStartedError:
             if sent_holder["count"] == 0 and awaiting_reply:
                 await self._finish_turn(
                     message,
                     context,
-                    placeholder,
+                    None,
                     f"The response was interrupted. Try again.{retry_hint}",
                 )
                 remember_failed()
-            elif placeholder is not None and sent_holder["count"] == 0:
-                await self.rich.delete(placeholder)
         except Exception as error:
             log.error(
                 "agent_run_failed",
@@ -2129,7 +2169,7 @@ class TelegramApp:
                 await self._finish_turn(
                     message,
                     context,
-                    placeholder,
+                    None,
                     f"Something went wrong. Please try again.{retry_hint}",
                 )
                 remember_failed()
@@ -2140,13 +2180,6 @@ class TelegramApp:
                     await turns.finish_delivery(canonical_run_id, complete=False)
                 except Exception:
                     log.warning("delivery_receipt_finalize_failed", run_id=canonical_run_id)
-
-    async def _thinking(self, message: Message | None, context: RequestContext) -> Message:
-        if message is not None:
-            return await self.rich.send(message, activity_message(draft=False))
-        return await self.rich.send_chat(
-            context.chat_id, context.thread_id, activity_message(draft=False)
-        )
 
     async def _notify(
         self, message: Message | None, context: RequestContext, content: str | InputRichMessage
