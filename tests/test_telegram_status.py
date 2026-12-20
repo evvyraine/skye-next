@@ -19,6 +19,50 @@ from skye.rich import RichMessages
 from skye.runtime import RunEvent
 from skye.sparks import SparkService
 from skye.telegram import TelegramApp
+from skye.telegram_status import TelegramStatus
+
+
+async def test_fast_turn_never_publishes_or_waits_for_status() -> None:
+    bot = AsyncMock()
+    request = Message(message_id=1, date=datetime.now(UTC), chat=Chat(id=7, type="private"))
+    async with asyncio.timeout(1):
+        status = TelegramStatus(RichMessages(bot), request, 7, "key", monotonic(), "model", None)
+        await asyncio.sleep(0)
+        await status.close()
+    bot.send_rich_message.assert_not_awaited()
+    bot.delete_message.assert_not_awaited()
+
+
+async def test_early_reply_does_not_flash_status_during_model_wrapup() -> None:
+    bot = AsyncMock()
+    request = Message(message_id=1, date=datetime.now(UTC), chat=Chat(id=7, type="private"))
+    status = TelegramStatus(RichMessages(bot), request, 7, "key", monotonic() - 4.95, "m", None)
+    status.reply_delivered()
+    await asyncio.sleep(0.15)
+    await status.close()
+    bot.send_rich_message.assert_not_awaited()
+
+
+async def test_slow_turn_keeps_early_tool_activity_and_original_clock() -> None:
+    bot = AsyncMock()
+    request = Message(message_id=1, date=datetime.now(UTC), chat=Chat(id=7, type="private"))
+    published = asyncio.Event()
+
+    async def send(**kwargs: Any) -> Message:
+        published.set()
+        return request.model_copy(update={"message_id": 2})
+
+    bot.send_rich_message.side_effect = send
+    status = TelegramStatus(RichMessages(bot), request, 7, "key", monotonic() - 4.8, "m", None)
+    status.update(RunEvent("tool", tool_name="python", tool_status="running"))
+    try:
+        async with asyncio.timeout(1):
+            await published.wait()
+        html = bot.send_rich_message.await_args.kwargs["rich_message"].html
+        assert html.startswith("<p>5s") and "Python" in html
+    finally:
+        await status.close()
+    bot.delete_message.assert_awaited_once_with(chat_id=7, message_id=2)
 
 
 @pytest.mark.parametrize(

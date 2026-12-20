@@ -16,6 +16,7 @@ from .runtime import RunEvent, safe_tool_label
 from .sparks import SparkService, format_milli
 
 log = structlog.get_logger()
+STATUS_DELAY = 5.0
 
 
 @dataclass(slots=True)
@@ -54,12 +55,19 @@ class TelegramStatus:
         self._rich = rich
         self._request = request
         self._started = started
+        self._show_at = started + STATUS_DELAY
         self._model = model
         self._pricing = pricing
         self._estimate = 0
         self._calls: dict[str, _Call] = {}
         self._closed = asyncio.Event()
         self._worker = asyncio.create_task(self._publish())
+
+    def reply_delivered(self) -> None:
+        # A plain reply may be followed by a final, invisible model round trip.
+        # Allow that to finish without hiding progress for ongoing tool work.
+        if self.message is None and not self._calls:
+            self._show_at = monotonic() + STATUS_DELAY
 
     def update(self, event: RunEvent) -> None:
         if event.kind == "usage" and self._pricing is not None:
@@ -106,8 +114,12 @@ class TelegramStatus:
 
     async def _publish(self) -> None:
         try:
+            while not self._closed.is_set() and (remaining := self._show_at - monotonic()) > 0:
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self._closed.wait(), timeout=remaining)
             while not self._closed.is_set():
-                delay = 2
+                # Leave room for actual replies in the group's message budget.
+                delay = 2 if self._request.chat.type == "private" else 4
                 try:
                     async with asyncio.timeout(4):
                         if self.message is None:

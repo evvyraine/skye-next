@@ -1900,6 +1900,8 @@ class TelegramApp:
                 reply_to=reply_to,
                 **({"on_delivered": record_delivery} if canonical_thread is not None else {}),
             )
+            if status is not None:
+                status.reply_delivered()
             sent_holder["count"] += 1
 
         async def record_media(target: Message) -> None:
