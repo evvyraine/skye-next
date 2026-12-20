@@ -29,6 +29,7 @@ from agents import (
     ToolsToFinalOutputResult,
     function_tool,
 )
+from agents.exceptions import ModelBehaviorError
 from agents.items import TResponseInputItem
 from agents.models.interface import Model, ModelProvider
 from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
@@ -749,6 +750,13 @@ def is_transient(error: BaseException) -> bool:
     return False
 
 
+def _retry_run(error: BaseException) -> bool:
+    # A provider can terminate a tool-call stream without usable tool-call deltas.
+    # Streams that already produced output are wrapped in StreamStartedError and
+    # never reach this predicate, so a retry cannot duplicate side effects.
+    return isinstance(error, ModelBehaviorError) or is_transient(error)
+
+
 def retry_after(error: BaseException) -> float | None:
     current: BaseException | None = error
     seen: set[int] = set()
@@ -1313,7 +1321,7 @@ class AgentRuntime:
             sleep=sleep,
             wait=wait_openai,
             stop=stop_after_attempt(OPENAI_RUN_ATTEMPTS),
-            retry=retry_if_exception(is_transient),
+            retry=retry_if_exception(_retry_run),
             before_sleep=before_sleep,
             reraise=True,
         ):

@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import httpx
 import pytest
 from agents import FunctionTool, ModelSettings, function_tool
+from agents.exceptions import ModelBehaviorError
 from agents.models.interface import ModelTracing
 from openai import APIError, AsyncOpenAI, BadRequestError, RateLimitError
 
@@ -755,6 +756,34 @@ async def test_run_retries_rate_limits_then_answers() -> None:
 
     assert output.text == "Queued answer"
     assert delays[0] == pytest.approx(4.628)
+
+
+async def test_run_retries_malformed_tool_stream_before_output() -> None:
+    runtime = runtime_for_run()
+
+    async def instant_delay(_active: object, _seconds: float) -> None:
+        return None
+
+    runtime._delay = instant_delay  # type: ignore[method-assign]
+    streams = [
+        FakeStream(
+            error=ModelBehaviorError(
+                "Chat Completions stream finished with finish_reason='tool_calls' "
+                "but did not include any streamed tool call deltas."
+            )
+        ),
+        FakeStream(output="Recovered answer"),
+    ]
+
+    with patch("skye.runtime.Runner.run_streamed", side_effect=streams):
+        output = await runtime.run(
+            RequestContext(1, "private", 1),
+            ChatSettings("gpt-5.6-luna", "medium", memory_enabled=False),
+            "hello",
+            AsyncMock(),
+        )
+
+    assert output.text == "Recovered answer"
 
 
 async def test_run_does_not_retry_after_streaming_started() -> None:
