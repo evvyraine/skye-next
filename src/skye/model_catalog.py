@@ -24,7 +24,7 @@ TEXT_MODELS = [
         ("x-ai/grok-4.7", "Grok 4.7", "Premium"),
         ("meta/muse-ember", "Muse Ember", "Lightweight"),
         ("google/gemini-4-neon", "Gemini 4 Neon", "Premium"),
-        ("google/gemini-4-hydrogen", "Gemini 4 Hydrogen", "Medium"),
+        ("google/gemini-helium", "Gemini Helium", "Medium"),
     ]
 ]
 IMAGE_MODELS = [
@@ -45,5 +45,5 @@ TEXT_USD: dict[str, tuple[float, float, float]] = {
     "x-ai/grok-4.7": (2, 6, 0.5),
     "meta/muse-ember": (0.1, 0.5, 0.004),
     "google/gemini-4-neon": (3, 15, 0.15),
-    "google/gemini-4-hydrogen": (1.5, 7.5, 0.075),
+    "google/gemini-helium": (1.5, 7.5, 0.075),
 }
