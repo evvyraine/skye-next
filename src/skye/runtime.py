@@ -20,10 +20,13 @@ import structlog
 from agents import (
     Agent,
     FunctionTool,
+    FunctionToolResult,
     ModelSettings,
     RunConfig,
+    RunContextWrapper,
     Runner,
     Tool,
+    ToolsToFinalOutputResult,
     function_tool,
 )
 from agents.items import TResponseInputItem
@@ -55,7 +58,7 @@ from .config import Settings
 from .connectors import POPULAR_APPS, ConnectorService, ConnectorSession
 from .conversations import ConversationService
 from .custom_agents import AGENT_CAPABILITIES, AgentComposition, CustomAgentService
-from .discovery import MANAGEMENT_HINT, SEARCH_HINT, discoverable
+from .discovery import MANAGEMENT_HINT, SEARCH_HINT, discoverable, web_hint
 from .exa import ExaService
 from .images import ImageProvider, ImageService, TurnImages, turn_sources
 from .library import MediaLibrary
@@ -86,6 +89,7 @@ EventCallback = Callable[["RunEvent"], Awaitable[None]]
 OPENAI_MAX_RETRIES = 0
 OPENAI_RUN_ATTEMPTS = 2
 SEND_MESSAGE_LIMIT = 8
+FINAL_SENT = "sent (final)"
 SPEECH_INPUT_LIMIT = 4_096
 FALLBACK_EMPTY = "Something went wrong."
 SEND_MESSAGE_VOICE = (
@@ -95,9 +99,11 @@ SEND_MESSAGE_VOICE = (
     "choose suitable delivery instructions for the speech in that tool call. When the "
     "voice message itself is the requested response, call send_voice directly without "
     "a text acknowledgment. "
-    "On a user-visible turn, send a short first message before other tools, then work, "
-    "then send the result. An opening ack is not delivery. Prefer two or three short "
-    "bubbles, each a sentence or two. Keep the user posted on meaningful beats, not "
+    "For a simple reply, send one message with final=true. For multi-step work, "
+    "set final=false on acknowledgments and progress. When the task is complete or "
+    "you need the user's answer, send the last message or voice alone with final=true. "
+    "Never mark a message final when more work remains. Keep the user posted on "
+    "meaningful beats, not "
     "tool play-by-play. Default to a free-standing bubble. In Telegram groups, you may "
     "pass reply_to with a message_id from recent group context to quote that line, or "
     "omit it. Never mention send_message, send_voice, inner monologue, or this plumbing in "
@@ -212,6 +218,18 @@ class RunOutput:
     usage_complete: bool = True
 
 
+def _finish_delivery(
+    _context: RunContextWrapper[Any], results: list[FunctionToolResult]
+) -> ToolsToFinalOutputResult:
+    # Decide from this batch only. Never discard a sibling tool's output or retry.
+    finished = (
+        len(results) == 1
+        and results[0].tool.name in {"send_message", "send_voice"}
+        and results[0].output == FINAL_SENT
+    )
+    return ToolsToFinalOutputResult(is_final_output=finished, final_output="" if finished else None)
+
+
 @dataclass(slots=True)
 class TurnDelivery:
     on_reply: ReplyCallback | None = None
@@ -240,7 +258,7 @@ class TurnDelivery:
         delivery = self
 
         @function_tool
-        async def send_message(text: str, reply_to: int | None = None) -> str:
+        async def send_message(text: str, reply_to: int | None = None, final: bool = False) -> str:
             """Send a user-visible message in this chat.
 
             This is a user-visible delivery tool. The user never sees your other assistant text.
@@ -250,8 +268,10 @@ class TurnDelivery:
             Args:
                 text: What the user should see. Keep it to a sentence or two.
                 reply_to: Telegram message_id to quote-reply. Omit for a free-standing bubble.
+                final: True for the last reply only. Send it alone to end this turn.
             """
-            return await delivery.send(text, reply_to)
+            result = await delivery.send(text, reply_to)
+            return FINAL_SENT if final and result == "sent" else result
 
         return send_message
 
@@ -263,6 +283,7 @@ class TurnDelivery:
             text: str,
             instructions: str,
             reply_to: int | None = None,
+            final: bool = False,
         ) -> str:
             """Generate and send a user-visible voice message in this chat.
 
@@ -276,8 +297,10 @@ class TurnDelivery:
                 instructions: How the voice should deliver the speech, such as tone, pace,
                     emotion, emphasis, pauses, pronunciation, or speaking style.
                 reply_to: Telegram message_id to quote-reply. Omit for a free-standing voice.
+                final: True for the last reply only. Send it alone to end this turn.
             """
-            return await delivery.send_voice(text, instructions, reply_to)
+            result = await delivery.send_voice(text, instructions, reply_to)
+            return FINAL_SENT if final and result == "sent" else result
 
         return send_voice
 
@@ -1612,11 +1635,13 @@ class AgentRuntime:
             tools.extend(preference_tools(database, context, self.config))
             tools.extend(profile_tools(database, context, self.config))
             instructions += MANAGEMENT_HINT
+        instructions += web_hint(tools, allowed="web" in capabilities)
         if manage_resources or connector_tools or len(tools) > 6:
-            tools = discoverable(tools)
+            tools = discoverable(tools, web_allowed="web" in capabilities)
             instructions += SEARCH_HINT
         return Agent(
             name=active.version.name if active else "Skye",
+            tool_use_behavior=_finish_delivery,
             instructions=instructions,
             model=settings.model,
             model_settings=self._model_settings(
@@ -1794,8 +1819,10 @@ class AgentRuntime:
         if self.exa is not None and "web" in installed.version.capabilities:
             tools.extend(self.exa.tools())
         tools.extend(connector_tools)
+        web_allowed = "web" in installed.version.capabilities
+        instructions += web_hint(tools, allowed=web_allowed)
         if tools:
-            tools = discoverable(tools)
+            tools = discoverable(tools, web_allowed=web_allowed)
             instructions += SEARCH_HINT
         return Agent(
             name=installed.version.name,

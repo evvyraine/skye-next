@@ -1547,8 +1547,7 @@ async def test_send_voice_generates_audio_with_model_instructions() -> None:
     assert delivered == [(b"opus-audio", 123)]
     assert delivery.sent == 1
     schema = tool.params_json_schema
-    assert set(schema["required"]) == {"text", "instructions", "reply_to"}
-    assert "reply_to" in schema["properties"]
+    assert set(schema["required"]) == set(schema["properties"])  # Strict provider contract.
 
 
 async def test_send_voice_converts_compatible_pcm_to_mp3() -> None:
