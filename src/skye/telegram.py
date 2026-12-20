@@ -54,6 +54,7 @@ from .group_context import GroupContextService
 from .growth import ACTIVATION_BONUS, GrowthService
 from .media_groups import MediaGroupService
 from .memory import MemoryService
+from .message_rules import active_rules
 from .models import (
     AccessEffect,
     AccessEntry,
@@ -67,8 +68,10 @@ from .models import (
     Scope,
     ScopeKind,
 )
+from .pricing import TurnUsage
 from .quota import AllowanceError, QuotaService
 from .rich import RichMessages, format_tokens, sparks_amount, sparks_mark
+from .rule_connector import invoke_connector
 from .runtime import (
     AgentRuntime,
     ContextLimitError,
@@ -101,6 +104,7 @@ from .telegram_projects import (
 from .telegram_receipts import activity_category, album_media, message_media
 from .telegram_status import TelegramStatus
 from .telegram_threads import thread_id
+from .trigger_dispatch import Match, claim, direct_video_tool, match_message, post_video
 from .turns import Admission, BusyTurn, DuplicateRun, TurnService
 from .ui import MODEL_PROVIDER_ICONS, Icon
 from .web_events import WebEventStore
@@ -1163,7 +1167,10 @@ class TelegramApp:
             await callback.answer("Only the requester can stop this run.", show_alert=True)
         else:
             self._statuses.pop(status.token)
-            stopped = self.runtime.stop_key(status.key)
+            if status.cancel_task is not None:
+                stopped = status.cancel_task.cancel()
+            else:
+                stopped = self.runtime.stop_key(status.key)
             await callback.answer("Stopping…" if stopped else "This request is no longer active.")
 
     async def stop(self, message: Message) -> None:
@@ -1627,13 +1634,132 @@ class TelegramApp:
             )
         raise ValueError("Unknown admin action.")
 
+    @cached_property
+    def _rule_slots(self) -> asyncio.Semaphore:
+        return asyncio.Semaphore(4)
+
+    async def _message_rule(
+        self, message: Message, context: RequestContext, started: float
+    ) -> None:
+        if (
+            self.automations is None
+            or message.from_user is None
+            or message.from_user.is_bot
+            or message.sender_chat
+            or message.edit_date
+            or message.successful_payment
+            or message.refunded_payment
+        ):
+            return
+        match = match_message(message, await active_rules(self.database, context))
+        if match is None or not await self.access.allowed(context):
+            return
+        rule = match.rule
+        admin = RequestContext(
+            context.chat_id, context.chat_type, rule.created_by, context.thread_id
+        )
+        if not await self.access.allowed(admin):
+            return
+        try:
+            if not await self._can_edit(admin):
+                return
+        except TelegramAPIError:
+            return
+        if not await claim(self.database, match, message.message_id):
+            return
+        outcome = "failed"
+        try:
+            # aiogram handles each update in its own task. No conversation slot
+            # or open SQLite transaction while downloading or transcribing.
+            async with asyncio.timeout(420), self._rule_slots:
+                if rule not in await active_rules(self.database, context):
+                    outcome = "revoked"
+                    return
+                await self._run_message_rule(message, admin, match, started)
+                if match.completed:
+                    outcome = "delivered"
+        except asyncio.CancelledError:
+            outcome = "stopped"
+            raise
+        except Exception as error:
+            log.warning("message_rule_error", action=rule.action, error=type(error).__name__)
+        finally:
+            await self.database.execute_write(
+                "UPDATE message_rule_runs SET status=? WHERE chat_id=? AND message_id=?",
+                (outcome, context.chat_id, message.message_id),
+            )
+            log.info("message_rule_finished", action=rule.action, status=outcome)
+
+    async def _run_message_rule(
+        self, message: Message, admin: RequestContext, match: Match, started: float
+    ) -> None:
+        rule = match.rule
+        status: TelegramStatus | None = None
+        transcript = ""
+        if rule.action == "video" or (
+            message.voice and rule.action in {"summarize", "task", "transcribe"}
+        ):
+            assert message.from_user is not None
+            status = TelegramStatus(
+                self.rich, message, message.from_user.id, rule.id, started,
+                "Video" if rule.action == "video" else "Transcribing", None,
+            )
+            status.cancel_task = asyncio.current_task()
+            self._statuses[status.token] = status
+        try:
+            if rule.action == "video":
+                await post_video(self.bot, self.database, message, match.url)
+                match.completed = True
+                return
+            if message.voice and rule.action in {"summarize", "task", "transcribe"}:
+                transcript = await self.attachments.transcribe_voice(message.voice)
+            if rule.action in {"transcribe", "reply"}:
+                text = transcript or rule.task.replace("{text}", match.text)
+                for chunk in self._chunks(text):
+                    await self.rich.send(
+                        message, self.rich.plain(chunk), reply_to=message.message_id
+                    )
+                match.completed = True
+                return
+        finally:
+            if status is not None:
+                self._statuses.pop(status.token, None)
+                await status.close()
+        payload: str | list[TResponseInputItem] = transcript or match.text
+        if match.url and match.url not in match.text:
+            payload = f"{match.text}\n{match.url}"
+        if rule.action in {"task", "summarize"} and rule.trigger == "attachment" and not transcript:
+            parts: list[dict[str, Any]] = [
+                {"type": "input_text", "text": match.text or "Attachment"}
+            ]
+            await self.attachments.add(message.model_copy(update={"reply_to_message": None}), parts)
+            payload = cast(list[TResponseInputItem], [{"role": "user", "content": parts}])
+        await self._stream_turn(
+            message, admin, payload, started=started, allow_automation_management=False,
+            triggered=match,
+        )
+
     async def chat(self, message: Message) -> None:
         started = monotonic()
         context = self._context(message)
         if context is None:
             return
-        if context.chat_type != "private" and not await self._directed_at_bot(message):
-            return
+        if context.chat_type != "private":
+            # A report like "#bug Skye froze" names the product, not the bot.
+            # Explicit @mentions and replies still take the ordinary chat path.
+            text = (message.text or message.caption or "").lstrip()
+            if text.startswith("#") and BOT_NAME.search(text):
+                reply = message.reply_to_message
+                direct_reply = reply and reply.from_user and reply.from_user.id == self.bot.id
+                if not direct_reply and "@" not in text and self.automations is not None:
+                    rules = await active_rules(self.database, context)
+                    candidate = match_message(message, rules)
+                    if candidate and candidate.rule.pattern.startswith("#"):
+                        await self._message_rule(message, context, started)
+                        return
+            if not await self._directed_at_bot(message):
+                await self._message_rule(message, context, started)
+                return
         if message.successful_payment or message.refunded_payment:
             return
         if not await self._require_access(message, context):
@@ -1736,6 +1862,7 @@ class TelegramApp:
         started: float | None = None,
         received_album: Sequence[MediaGroupItem] = (),
         allow_automation_management: bool = True,
+        triggered: Match | None = None,
     ) -> None:
         requested_at = monotonic() if started is None else started
         current = await self.database.get_settings(context.scope)
@@ -1873,6 +2000,11 @@ class TelegramApp:
         async def on_text(_text: str) -> None:
             return
 
+        async def preview_rule(ident: str) -> bool:
+            if self.automation_panel is None or message is None:
+                return False
+            return await self.automation_panel.preview(message, context, ident)
+
         async def record_delivery(text: str, target: Message) -> None:
             if (
                 canonical_thread is not None
@@ -1954,7 +2086,7 @@ class TelegramApp:
             sent_holder["count"] += 1
 
         def remember_failed() -> None:
-            if message is not None:
+            if message is not None and triggered is None:
                 self._remember_retry(context, user_input, conversation_id, extra_instructions)
 
         retry_hint = (
@@ -2013,8 +2145,32 @@ class TelegramApp:
                         if canonical_thread is None
                         else replace(context, conversation_thread_id=canonical_thread.record.id)
                     )
-                    if message is not None:
+                    if triggered is not None:
+                        rule = triggered.rule
+                        if rule not in await active_rules(self.database, run_context):
+                            return RunOutput("", ())
+                        if rule.action == "connector":
+                            ok = await invoke_connector(
+                                self.connector_service, run_context, rule.task, triggered.text
+                            )
+                            return RunOutput(
+                                "Done." if ok else "Connector action not confirmed. Check the app.",
+                                (), usage=TurnUsage(connector_calls=int(ok)),
+                            )
+                        if rule.action not in {"summarize", "task"}:
+                            raise ValueError("Unsupported automation")
+                        kwargs["rule_instruction"] = (
+                            "Summarize concisely. Preserve decisions, names and next steps. "
+                            if rule.action == "summarize" else ""
+                        ) + rule.task
+                    elif message is not None:
                         kwargs["manage_resources"] = True
+                        if manage_automations and context.chat_type != "private":
+                            kwargs["on_rule_saved"] = preview_rule
+                        if activity.bot and (
+                            video := direct_video_tool(activity.bot, self.database, message)
+                        ):
+                            kwargs["video_tool"] = video
                     try:
                         return await self.runtime.run(
                             run_context,
@@ -2065,7 +2221,18 @@ class TelegramApp:
                     files=len(output.files),
                     sent=output.sent,
                 )
-                if message is not None and context.chat_type != "private":
+                if triggered is not None and message is not None:
+                    for chunk in self._chunks(output.text):
+                        target = await self.rich.send(
+                            message, self.rich.plain(chunk), reply_to=message.message_id
+                        )
+                        await record_delivery(chunk, target)
+                    triggered.completed = bool(output.text) and (
+                        triggered.rule.action != "connector" or output.usage.connector_calls == 1
+                    )
+                    output = replace(output, sent=1)
+                    sent_holder["count"] += 1
+                elif message is not None and context.chat_type != "private":
                     await self.groups.mark_seen(message)
                 delivery_callbacks: dict[str, Any] = {}
                 if canonical_thread is not None:

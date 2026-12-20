@@ -10,6 +10,7 @@ services:
       - .env
     environment:
       SKYE_DATABASE_PATH: /data/skye.db
+      SKYE_VIDEO_URL: http://video-worker:8080
       # Shared pictures and files live beside the database so they survive restarts.
       SKYE_FILES_DIR: /data/files
       # Local speech models (Whisper and Supertonic) download once into the
@@ -25,6 +26,7 @@ services:
       SKYE_OIDC_CLIENT_ID: "${TELEGRAM_LOGIN_CLIENT_ID}"
       SKYE_OIDC_CLIENT_SECRET: "${TELEGRAM_LOGIN_CLIENT_SECRET}"
       SKYE_WEB_INTERNAL_TOKEN: "${SKYE_WEB_INTERNAL_TOKEN}"
+    networks: [default, video-api]
     ports:
       - "127.0.0.1:8090:8090"
     volumes:
@@ -43,10 +45,47 @@ services:
     restart: unless-stopped
     stop_grace_period: 30s
     depends_on:
+      video-worker:
+        condition: service_started
       sandbox-runner:
         condition: service_healthy
     security_opt:
       - no-new-privileges:true
+
+  video-worker:
+    build:
+      context: .
+      dockerfile: video-worker/Dockerfile
+      target: worker
+    networks: [video-api, video-proxy]
+    depends_on: [video-gateway]
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    init: true
+    restart: unless-stopped
+    mem_limit: 768m
+    cpus: 1.5
+    pids_limit: 96
+
+  video-gateway:
+    build:
+      context: .
+      dockerfile: video-worker/Dockerfile
+      target: gateway
+    networks: [video-proxy, video-egress]
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    init: true
+    restart: unless-stopped
+    mem_limit: 96m
+    cpus: 0.5
+    pids_limit: 32
 
   sandbox-runner:
     build:
@@ -148,6 +187,11 @@ volumes:
     name: skye-sandbox-work
 
 networks:
+  video-api:
+    internal: true
+  video-proxy:
+    internal: true
+  video-egress: {}
   sandbox-egress:
     name: skye-sandbox-egress
     driver: bridge

@@ -14,9 +14,16 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import structlog
 from agents import FunctionTool, function_tool
 from aiogram.exceptions import TelegramAPIError
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputRichBlockParagraph,
+    InputRichMessage,
+    Message,
+)
 
 from .db import Database
+from .message_rules import MessageRule, change_rule, listed_rules, review_rule
 from .models import Automation, RequestContext, Scope
 from .rich import RichMessages
 from .threads import ThreadStore
@@ -619,8 +626,18 @@ def _tool_summary(item: Automation) -> str:
     return f"{item.id} [{state}] webhook — {item.name}"
 
 
-def automations_keyboard(items: Sequence[Automation], *, editable: bool) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = [
+def automations_keyboard(
+    items: Sequence[Automation], *, editable: bool, rules: Sequence[MessageRule] = ()
+) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=f"{'On' if r.enabled else 'Off'} · {r.name} · {r.trigger}"[:64],
+                callback_data=f"settings:auto:r.show.{r.id}",
+            )
+        ]
+        for r in rules
+    ] + [
         [InlineKeyboardButton(text=_button_label(item), callback_data=f"settings:auto:{item.id}")]
         for item in items
     ]
@@ -656,6 +673,32 @@ def _button_label(item: Automation) -> str:
     return label if len(label) <= 64 else label[:63].rstrip() + "…"
 
 
+def _rule_preview(rule: MessageRule, last_status: str | None = None) -> InputRichMessage:
+    trigger = f"{rule.trigger} {rule.pattern}".strip()
+    if rule.min_seconds:
+        trigger += f" ≥ {rule.min_seconds}s"
+    parts = [rule.name, f"{trigger} → {rule.action}"]
+    if rule.task:
+        parts.append(rule.task)
+    if rule.action in {"summarize", "task"}:
+        parts.append("AI: 20 runs/day per group. The enabling admin or group sponsor pays.")
+    elif rule.action == "connector":
+        parts.append(
+            "Each match sends one call to a shared group app. The enabling admin or group "
+            "sponsor pays the connector rate per call. Limit: 20/day per group."
+        )
+    elif rule.action == "video":
+        parts.append("30 videos/day per group.")
+    elif rule.action == "transcribe":
+        parts.append("60 transcriptions/day per group.")
+    if rule.trigger == "voice" and rule.action in {"transcribe", "task", "summarize"}:
+        parts.append("Matching voice notes are processed by the configured speech service.")
+    if last_status:
+        parts.append(f"Last run: {last_status}")
+    parts.append(f"Enabled by {rule.created_by}" if rule.enabled else "Off")
+    return InputRichMessage(blocks=[InputRichBlockParagraph(text=p) for p in parts])
+
+
 class AutomationPanel:
     def __init__(self, automations: AutomationService, rich: RichMessages) -> None:
         self.automations = automations
@@ -663,11 +706,87 @@ class AutomationPanel:
 
     async def show_list(self, message: Message, context: RequestContext, *, editable: bool) -> None:
         items = await self.automations.listed(context.scope, context.thread_id)
+        rules = await listed_rules(self.automations.database, context)
         await self.rich.edit(
             message,
-            self.rich.automations(items),
-            reply_markup=automations_keyboard(items, editable=editable),
+            self.rich.automations(items) if items or not rules else "Automations",
+            reply_markup=automations_keyboard(items, editable=editable, rules=rules),
         )
+
+    async def preview(self, message: Message, context: RequestContext, ident: str) -> bool:
+        current = await review_rule(self.automations.database, context, ident)
+        if not current:
+            return False
+        rule, revision = current
+        if rule.enabled:
+            return False
+        markup = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="Enable", callback_data=f"settings:auto:r.enable.{ident}.{revision}"
+                    ),
+                    InlineKeyboardButton(text="Automations", callback_data="settings:autos"),
+                ]
+            ]
+        )
+        try:
+            await self.rich.send(message, _rule_preview(rule), reply_markup=markup)
+        except TelegramAPIError:
+            return False
+        return True
+
+    async def _rule(
+        self, message: Message, context: RequestContext, data: str, editable: bool
+    ) -> str | None:
+        _, _, payload = data.partition(".")
+        operation, _, target = payload.partition(".")
+        ident, _, version = target.partition(".")
+        database = self.automations.database
+        current = await review_rule(database, context, ident)
+        stale = "Rule changed or removed. Reopen Automations."
+        if not current:
+            return stale
+        rule, revision = current
+        if operation != "show":
+            if not editable:
+                return "Only chat administrators can change this."
+            if version != str(revision):
+                return stale
+            if operation != "confirm":
+                if not await change_rule(database, context, rule, revision, operation):
+                    return stale
+                if operation == "delete":
+                    await self.show_list(message, context, editable=editable)
+                    return None
+                current = await review_rule(database, context, ident)
+                if not current:
+                    return stale
+                rule, revision = current
+
+        def button(label: str, verb: str) -> InlineKeyboardButton:
+            return InlineKeyboardButton(
+                text=label, callback_data=f"settings:auto:r.{verb}.{ident}.{revision}"
+            )
+
+        rows: list[list[InlineKeyboardButton]] = []
+        if operation == "confirm":
+            rows.append([button("Delete permanently", "delete"), button("Cancel", "show")])
+        elif editable:
+            toggle = button("Pause", "pause") if rule.enabled else button("Enable", "enable")
+            rows.append([toggle, button("Delete", "confirm")])
+        rows.append([InlineKeyboardButton(text="‹ Back", callback_data="settings:autos")])
+        recent = await database.fetch_one(
+            "SELECT status FROM message_rule_runs WHERE chat_id=? AND rule_id=? "
+            "ORDER BY created DESC, message_id DESC LIMIT 1",
+            (rule.chat_id, rule.id),
+        )
+        await self.rich.edit(
+            message,
+            _rule_preview(rule, str(recent[0]) if recent else None),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+        )
+        return None
 
     async def handle(
         self,
@@ -678,6 +797,8 @@ class AutomationPanel:
         *,
         editable: bool,
     ) -> str | None:
+        if action == "auto" and automation_id.startswith("r."):
+            return await self._rule(message, context, automation_id, editable)
         if action == "auto":
             try:
                 item = await self.automations.require(context, automation_id)

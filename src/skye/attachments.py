@@ -194,6 +194,14 @@ class AttachmentService:
         )
         return None
 
+    async def transcribe_voice(self, voice: Voice) -> str:
+        """Only the triggering voice note, never quoted or adjacent media."""
+        data = await self._download(voice, voice.file_size, "voice")
+        text = await self.audio.transcribe("voice.ogg", data, voice.mime_type or "audio/ogg")
+        if not text.strip():
+            raise ValueError("No speech detected.")
+        return text.strip()
+
     async def _audio(
         self,
         audio: Voice | Audio | VideoNote | MediaGroupItem,

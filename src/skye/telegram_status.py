@@ -51,6 +51,7 @@ class TelegramStatus:
         self.token = f"stop:{uuid4().hex}"
         self.requester = requester
         self.key = key
+        self.cancel_task: asyncio.Task[object] | None = None
         self.message: Message | None = None
         self._rich = rich
         self._request = request

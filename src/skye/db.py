@@ -428,6 +428,43 @@ ON automations(scope_kind, scope_id, thread_id, created_at);
 CREATE INDEX IF NOT EXISTS automations_due
 ON automations(kind, enabled, next_run_at);
 
+CREATE TABLE IF NOT EXISTS message_rules (
+    id TEXT PRIMARY KEY,
+    chat_id INTEGER NOT NULL,
+    thread_id INTEGER NOT NULL,
+    created_by INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL,
+    trigger TEXT NOT NULL CHECK (trigger IN ('word','phrase','link','voice','attachment')),
+    pattern TEXT NOT NULL,
+    min_seconds INTEGER NOT NULL DEFAULT 0,
+    action TEXT NOT NULL CHECK (
+        action IN ('video','transcribe','summarize','connector','reply','task')
+    ),
+    task TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS message_rules_scope ON message_rules(chat_id, thread_id);
+
+CREATE TABLE IF NOT EXISTS message_rule_runs (
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    rule_id TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    status TEXT NOT NULL,
+    PRIMARY KEY(chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS message_rule_runs_recent ON message_rule_runs(chat_id, created);
+
+CREATE TABLE IF NOT EXISTS video_cache (
+    chat_id INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    PRIMARY KEY(chat_id, url)
+);
+
 CREATE TABLE IF NOT EXISTS ops_config_overrides (
     env TEXT PRIMARY KEY,
     value TEXT NOT NULL,
