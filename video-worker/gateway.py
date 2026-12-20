@@ -21,6 +21,9 @@ DOMAINS = (
     "muscdn.com",
     "byteoversea.com",
     "ibytedtos.com",
+    "instagram.com",
+    "cdninstagram.com",
+    "fbcdn.net",
 )
 slots = asyncio.Semaphore(12)
 

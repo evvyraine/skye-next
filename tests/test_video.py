@@ -23,6 +23,11 @@ SHORT = "https://www.youtube.com/shorts/abcdefghijk"
         "https://vm.tiktok.com/../../etc/passwd",
         "https://vm.tiktok.com/Z12345%2fother",
         "https://www.tiktok.com/@user/playlist/1234567890123456789",
+        "https://www.instagram.com.evil.org/reel/DhFy45yo0Kn/",
+        "https://www.instagram.com:443/reel/DhFy45yo0Kn/",
+        "https://www.instagram.com/p/DhFy45yo0Kn/",
+        "https://www.instagram.com/reel/DhFy45yo0Kn/extra",
+        "https://evilinstagram.com/reel/DhFy45yo0Kn/",
         "file:///etc/passwd",
         "https://vt.tiktok.com/Z123456\r\n",
     ],
@@ -36,6 +41,12 @@ def test_discard_playlist_and_tracking() -> None:
     for host in ("vm", "vt"):
         url = f"https://{host}.tiktok.com/Z123456/"
         assert normalize_video_url(url + "?share=1") == url
+    reel = "https://www.instagram.com/reel/DhFy45yo0Kn/"
+    assert normalize_video_url(reel + "?lqvp=eWs4enVsN3dhanRz") == reel
+    assert normalize_video_url("https://instagram.com/reels/DhIfyUnRIer/?dmpr=x") == (
+        "https://www.instagram.com/reel/DhIfyUnRIer/"
+    )
+    assert normalize_video_url("https://m.instagram.com/reel/DhFy45yo0Kn") == reel
 
 
 def test_egress_policy() -> None:
@@ -50,6 +61,9 @@ def test_egress_policy() -> None:
     ):
         assert not gateway["allowed"](host)
     assert gateway["allowed"]("www.youtube.com")
+    assert gateway["allowed"]("www.instagram.com")
+    assert gateway["allowed"]("scontent-fra9-1.cdninstagram.com")
+    assert gateway["allowed"]("video.xx.fbcdn.net")
     for ip in (
         "127.0.0.1",
         "10.0.0.1",

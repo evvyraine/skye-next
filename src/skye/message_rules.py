@@ -170,9 +170,10 @@ def rule_tools(
         """Manage rules in this group topic. List for rule_id; update replaces all fields.
 
         Supply name, trigger, action. Word (including hashtags) or phrase takes a literal;
-        link takes a domain or short_video (TikTok and YouTube Shorts); voice takes optional
-        min_seconds; attachment takes a Telegram media type or any. Video requires link,
-        transcribe requires voice. Task is a reply template or fixed AI instruction.
+        link takes a domain or short_video (TikTok, YouTube Shorts, Instagram Reels); voice
+        takes optional min_seconds; attachment takes a Telegram media type or any. Video
+        requires link, transcribe requires voice. Task is a reply template or fixed AI
+        instruction.
         Connector task is JSON text: {"tool":"exact_public_name","arguments":{"title":"{text}"}}.
         Use only known shared group app tools, never guess a name. One billed call per match.
         Only use {text} in title, description, body, text, summary, subject, comment, notes,

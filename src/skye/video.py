@@ -36,6 +36,10 @@ def normalize_video_url(url: str) -> str | None:
             return "https://www.tiktok.com" + path + "/"
     if host in ("vm.tiktok.com", "vt.tiktok.com") and re.fullmatch(r"/[\w-]{5,32}", path):
         return f"https://{host}{path}/"
+    if host in ("instagram.com", "www.instagram.com", "m.instagram.com"):
+        match = re.fullmatch(r"/(?:reel|reels)/([A-Za-z0-9_-]{6,32})", path)
+        if match:
+            return f"https://www.instagram.com/reel/{match.group(1)}/"
     return None
 
 

@@ -185,7 +185,7 @@ def direct_video_tool(bot: Bot, database: Database, message: Message) -> Functio
 
     @function_tool
     async def download_video() -> str:
-        """Send the first attached TikTok or YouTube Short as a Telegram video.
+        """Send the first attached TikTok, YouTube Short or Instagram Reel as a Telegram video.
 
         Only call on a direct request to download or send that clip. Never for a summary.
         Delivery is automatic. Do not retry through other tools.
