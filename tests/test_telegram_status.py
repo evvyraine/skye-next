@@ -16,7 +16,7 @@ from aiogram.types import Chat, Message
 from skye.models import ChatSettings, RequestContext
 from skye.pricing import PricingService, TurnUsage
 from skye.rich import RichMessages
-from skye.runtime import RunEvent
+from skye.runtime import RunEvent, describe_tool_event
 from skye.sparks import SparkService
 from skye.telegram import TelegramApp
 from skye.telegram_status import TelegramStatus
@@ -63,6 +63,48 @@ async def test_slow_turn_keeps_early_tool_activity_and_original_clock() -> None:
     finally:
         await status.close()
     bot.delete_message.assert_awaited_once_with(chat_id=7, message_id=2)
+
+
+@pytest.mark.parametrize("private", [True, False])
+async def test_tool_details_survive_completion_without_exposing_secrets(private: bool) -> None:
+    bot = AsyncMock()
+    chat = Chat(id=7, type="private" if private else "supergroup")
+    request = Message(message_id=1, date=datetime.now(UTC), chat=chat)
+    bot.send_rich_message.return_value = request.model_copy(update={"message_id": 2})
+    status = TelegramStatus(RichMessages(bot), request, 7, "key", monotonic() - 6, "m", None)
+    names: dict[str, str] = {}
+
+    def emit(kind: str, call_id: str, **fields: Any) -> None:
+        item = SimpleNamespace(raw_item={"call_id": call_id, **fields})
+        event = describe_tool_event(SimpleNamespace(name=kind, item=item), names)
+        assert event is not None
+        status.update(event)
+
+    try:
+        emit("tool_called", "a", name="web_search", arguments={"query": "tea & <coffee>"})
+        emit(
+            "tool_called",
+            "b",
+            name="web_fetch",
+            arguments={"url": "https://user:SECRET@example.org/page?q=tea&token=SECRET"},
+        )
+        emit("tool_output", "a", output="SECRET result")
+        emit(
+            "tool_called",
+            "c",
+            name="cmp_123__search",
+            arguments={"filters": {"limit": 3, "apiKey": "SECRET"}, "query": "personal"},
+        )
+        await asyncio.sleep(0)
+        html = bot.send_rich_message.await_args.kwargs["rich_message"].html
+        assert "SECRET" not in html and "cmp_123" not in html
+        assert "personal" in html
+        assert "limit" in html
+        assert "tea &amp; &lt;coffee&gt;" in html
+        assert "https://example.org/page?q=tea" in html
+        assert "Done · Searched the web" in html and "Running · Read web page" in html
+    finally:
+        await status.close()
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,8 @@
 """A short-lived Telegram rich message for one registered interactive run."""
 
 import asyncio
+import json
+import re
 from contextlib import suppress
 from dataclasses import dataclass
 from html import escape
@@ -19,11 +21,56 @@ log = structlog.get_logger()
 STATUS_DELAY = 5.0
 
 
+_SENSITIVE = re.compile(
+    r"password|passwd|secret|token|api.?key|authorization|cookie|credential|signature|"
+    r"private.?key|access.?key|base64|^key$|^auth$|^headers$|^sig$|^pwd$",
+    re.I,
+)
+_USERINFO = re.compile(r"(://)[^/\s?#@]+@")
+_INLINE_SECRET = re.compile(
+    r"(?i)\b(bearer\s+|(?:[\w.-]*(?:token|secret|password|signature|api[_-]?key)|key|sig)"
+    r"""\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^&\s#]+)"""
+)
+
+
+def _redact(value: object, key: str = "") -> object:
+    if _SENSITIVE.search(key):
+        return "[hidden]"
+    if isinstance(value, dict):
+        return {name: _redact(item, name) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_redact(item) for item in value]
+    if isinstance(value, str):
+        return _INLINE_SECRET.sub(r"\1[hidden]", _USERINFO.sub(r"\1", value))
+    return value
+
+
+def _parameters(event: RunEvent) -> str:
+    if not event.tool_args:
+        return ""
+    try:
+        args = json.loads(event.tool_args)
+        if not isinstance(args, dict):
+            return ""
+        lines = []
+        for key, value in args.items():
+            clean = _redact(value, key)
+            text = clean if isinstance(clean, str) else json.dumps(clean, ensure_ascii=False)
+            label = "URL" if key == "url" else key.replace("_", " ").capitalize()
+            lines.append(f"{label} · {text}")
+    except ValueError, RecursionError:
+        # Runtime events can contain truncated JSON. Never fall back to raw input.
+        return "Parameters unavailable" if event.tool_args.endswith("…") else ""
+    detail = re.sub(r"[\x00-\x08\x0b-\x1f\ud800-\udfff]", "�", "\n".join(lines))
+    return detail[:1200] + "…" if len(detail) > 1200 else detail
+
+
 @dataclass(slots=True)
 class _Call:
     label: str
     started: int
     action: str = ""
+    parameters: str = ""
     ended: int | None = None
     failed: bool = False
 
@@ -31,8 +78,9 @@ class _Call:
         state = "Running" if self.ended is None else "Failed" if self.failed else "Done"
         duration = (elapsed if self.ended is None else self.ended) - self.started
         action = f"<p>{escape(self.action)}</p>" if self.action else ""
+        parameters = f"<p>{escape(self.parameters)}</p>" if self.parameters else ""
         return (
-            f"<details><summary>{state} · {escape(self.label)}</summary>{action}"
+            f"<details><summary>{state} · {escape(self.label)}</summary>{action}{parameters}"
             f"<p>Call {number} · Started at {self.started}s · Duration {duration}s</p></details>"
         )
 
@@ -82,13 +130,14 @@ class TelegramStatus:
                     self._pricing = None
                     log.warning("status_estimate_failed")
         elif event.kind in {"tool", "activity"}:
-            # Never render identifiers, raw names, arguments, results or provider errors.
             elapsed = int(monotonic() - self._started)
             key = event.tool_id or event.tool_name
             if event.tool_status == "running" or key not in self._calls:
                 self._calls[key] = _Call(safe_tool_label(event.tool_name), elapsed)
             call = self._calls[key]
-            if event.public_action:
+            if event.tool_args:
+                call.parameters = _parameters(event)
+            if event.public_action and ("__" in event.tool_name or not call.parameters):
                 call.action = event.public_action[:256]
             if event.tool_status != "running":
                 call.ended = elapsed
@@ -103,7 +152,13 @@ class TelegramStatus:
         # Keep active calls visible even after a long sequence of completed calls.
         calls.reverse()
         calls.sort(key=lambda pair: pair[1].ended is not None)
-        details = "".join(call.details(i, elapsed) for i, call in calls[:32])
+        # Bound the escaped payload without splitting markup or losing the Stop button.
+        details = ""
+        for number, call in calls[:32]:
+            block = call.details(number, elapsed)
+            if len(details) + len(block) > 15000:
+                break
+            details += block
         return InputRichMessage(
             html=(
                 f"<p>{header}</p>{details}"
